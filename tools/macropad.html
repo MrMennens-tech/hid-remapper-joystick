@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Macropad instellen</title>
+<style>
+  :root { --bg:#f4f5f8; --card:#fff; --ink:#1c1f26; --muted:#6b7280; --line:#d9dce3; --accent:#6d4aff; --ok:#16a34a; --bad:#dc2626; }
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#12131a; --card:#1c1e28; --ink:#eceef5; --muted:#9aa0b2; --line:#2e3142; --accent:#9b84ff; } }
+  :root[data-theme="dark"] { --bg:#12131a; --card:#1c1e28; --ink:#eceef5; --muted:#9aa0b2; --line:#2e3142; --accent:#9b84ff; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.4 system-ui, sans-serif; }
+  .wrap { max-width:760px; margin:0 auto; padding:16px; }
+  h1 { font-size:22px; margin:8px 0 4px; }
+  .sub { color:var(--muted); margin:0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:14px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  button, select { font:inherit; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); padding:8px 12px; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:disabled { opacity:.4; }
+  .status { font-weight:600; }
+  .status.ok { color:var(--ok); } .status.bad { color:var(--bad); }
+  .keys { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px,1fr)); gap:12px; }
+  .key h3 { margin:0 0 8px; font-size:16px; }
+  .key .combo { font-family:ui-monospace, monospace; min-height:1.4em; color:var(--muted); margin:6px 0; }
+  .hint { font-size:13px; color:var(--muted); }
+  .note { font-size:13px; color:var(--muted); border-top:1px solid var(--line); margin-top:12px; padding-top:10px; }
+  #recording { outline:2px solid var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Macropad instellen</h1>
+  <p class="sub">Kies per knop wat hij doet. Druk op <b>Opslaan naar macropad</b> om het op het apparaat op te slaan.</p>
+
+  <div class="card row">
+    <button class="primary" id="connect">Verbind macropad</button>
+    <span class="status" id="status">Niet verbonden</span>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <b>Laag</b>
+      <div class="row" id="layers">
+        <button data-layer="1" class="on">1</button>
+        <button data-layer="2">2</button>
+        <button data-layer="3">3</button>
+      </div>
+    </div>
+    <p class="hint">Elke laag heeft zijn eigen set knoppen. Je kunt per laag andere acties kiezen.</p>
+  </div>
+
+  <div class="keys" id="keys"></div>
+
+  <div class="card">
+    <b>Lampjes</b>
+    <div class="row" style="margin-top:8px">
+      <select id="ledMode">
+        <option value="0">Uit</option>
+        <option value="1">Ademen bij indrukken</option>
+        <option value="2">Kleurenfeest</option>
+      </select>
+      <button id="ledSave" disabled>Zet lampjes</button>
+      <span class="hint" id="ledmsg"></span>
+    </div>
+    <p class="hint">De lampjes stel je los in met "Zet lampjes". Kleur kiezen kan dit bordje niet.</p>
+  </div>
+
+  <div class="card row">
+    <button class="primary" id="save" disabled>Opslaan naar macropad</button>
+    <span class="hint" id="savemsg"></span>
+  </div>
+
+  <details class="card"><summary>Werken de knoppen niet na opslaan?</summary>
+    <div class="row" style="margin-top:8px">
+      <select id="fmt">
+        <option value="C">Formaat C (standaard, getest op 1189:8890)</option>
+        <option value="A">Formaat A</option>
+        <option value="B">Formaat B</option>
+      </select>
+    </div>
+    <p class="hint">Deze bordjes bestaan met verschillende firmware. Kies een ander formaat en sla opnieuw op. Het werkende formaat wordt onthouden.</p>
+  </details>
+
+  <details class="card"><summary>Verstuurde bytes (voor foutzoeken)</summary><pre id="log" style="font-size:12px;white-space:pre-wrap"></pre></details>
+
+  <div class="note">
+    Werkt in Chrome of Edge via USB. Op een nieuwe computer: klik op "Verbind macropad" en kies het apparaat.<br>
+    De knoppen worden op dezelfde manier geschreven als de configurator die bij jou werkt. Let op: knoppen die op "Niets" staan worden bij opslaan leeggemaakt.
+  </div>
+</div>
+
+<script>
+const VID = 0x1189, PID = 0x8890, REPORT_ID = 0x03;
+const KEYS = [
+  { idx: 1, name: 'Toets 1 (links)' },
+  { idx: 2, name: 'Toets 2 (midden)' },
+  { idx: 3, name: 'Toets 3 (rechts)' },
+  { idx: 4, name: 'Draai linksom' },
+  { idx: 5, name: 'Draai indrukken' },
+  { idx: 6, name: 'Draai rechtsom' },
+];
+const MEDIA = [
+  ['Niets', null], ['Volume omhoog', 0xE9], ['Volume omlaag', 0xEA], ['Dempen', 0xE2],
+  ['Afspelen/pauzeren', 0xCD], ['Volgende', 0xB5], ['Vorige', 0xB6],
+];
+const MOUSE = [
+  ['Niets', null], ['Linkermuisknop', { btn: 0x01 }], ['Rechtermuisknop', { btn: 0x02 }], ['Middelste muisknop', { btn: 0x04 }],
+  ['Scrollen omhoog', { wheel: 0x01 }], ['Scrollen omlaag', { wheel: 0xFF }],
+];
+// browser key code -> USB HID usage
+const HID = {
+  KeyA:0x04,KeyB:0x05,KeyC:0x06,KeyD:0x07,KeyE:0x08,KeyF:0x09,KeyG:0x0A,KeyH:0x0B,KeyI:0x0C,KeyJ:0x0D,KeyK:0x0E,KeyL:0x0F,KeyM:0x10,
+  KeyN:0x11,KeyO:0x12,KeyP:0x13,KeyQ:0x14,KeyR:0x15,KeyS:0x16,KeyT:0x17,KeyU:0x18,KeyV:0x19,KeyW:0x1A,KeyX:0x1B,KeyY:0x1C,KeyZ:0x1D,
+  Digit1:0x1E,Digit2:0x1F,Digit3:0x20,Digit4:0x21,Digit5:0x22,Digit6:0x23,Digit7:0x24,Digit8:0x25,Digit9:0x26,Digit0:0x27,
+  Enter:0x28,Escape:0x29,Backspace:0x2A,Tab:0x2B,Space:0x2C,
+  F1:0x3A,F2:0x3B,F3:0x3C,F4:0x3D,F5:0x3E,F6:0x3F,F7:0x40,F8:0x41,F9:0x42,F10:0x43,F11:0x44,F12:0x45,
+  ArrowRight:0x4F,ArrowLeft:0x50,ArrowDown:0x51,ArrowUp:0x52,
+  Minus:0x2D,Equal:0x2E,BracketLeft:0x2F,BracketRight:0x30,Backslash:0x31,Semicolon:0x33,Quote:0x34,Backquote:0x35,
+  Comma:0x36,Period:0x37,Slash:0x38,Delete:0x4C,Home:0x4A,End:0x4D,PageUp:0x4B,PageDown:0x4E,Insert:0x49,
+  NumpadAdd:0x57,NumpadSubtract:0x56,NumpadMultiply:0x55,NumpadDivide:0x54,NumpadEnter:0x58,
+};
+const KEY_LABEL = { Minus:'-', Equal:'=', NumpadAdd:'Num +', NumpadSubtract:'Num -' };
+// Zoom = Ctrl + '=' (the '+' key) and Ctrl + '-': works in browsers, Office, Explorer and most apps.
+const ZOOM = { in: { mods: 1, usage: 0x2E }, out: { mods: 1, usage: 0x2D } };
+const MOD_BITS = { ControlLeft:1, ShiftLeft:2, AltLeft:4, MetaLeft:8, ControlRight:1, ShiftRight:2, AltRight:4, MetaRight:8 };
+
+// ---- state: per layer, per key: { type: 'key'|'media'|'mouse'|'none', mods, usage, media, mouse }
+const state = {};
+for (let l = 1; l <= 3; l++) state[l] = {};
+let layer = 1;
+let device = null;
+let dirty = false;
+let rec = null; // key index currently recording a keyboard combo
+
+// ---- UI
+const $ = id => document.getElementById(id);
+const setStatus = (txt, cls = '') => { $('status').textContent = txt; $('status').className = 'status ' + cls; };
+const markDirty = () => { dirty = true; $('save').disabled = !device; };
+
+function cfgOf(k) { return state[layer][k] ??= { type: 'none', mods: 0, usage: null, media: 0, mouse: null }; }
+
+function render() {
+  const box = $('keys');
+  box.innerHTML = '';
+  for (const k of KEYS) {
+    const c = cfgOf(k.idx);
+    const div = document.createElement('div');
+    div.className = 'card key' + (rec === k.idx ? ' ' : '');
+    if (rec === k.idx) div.id = 'recording';
+    div.innerHTML = `
+      <h3>${k.name}</h3>
+      <select data-k="${k.idx}" data-field="type">
+        <option value="none" ${c.type==='none'?'selected':''}>Niets</option>
+        <option value="key" ${c.type==='key'?'selected':''}>Toetsenbord</option>
+        <option value="media" ${c.type==='media'?'selected':''}>Media</option>
+        <option value="mouse" ${c.type==='mouse'?'selected':''}>Muis</option>
+        <option value="zoom" ${c.type==='zoom'?'selected':''}>Zoom</option>
+      </select>
+      <div style="margin-top:8px">${inner(k.idx, c)}</div>`;
+    box.appendChild(div);
+  }
+  box.querySelectorAll('select[data-field="type"]').forEach(s => s.onchange = e => {
+    const c = cfgOf(+e.target.dataset.k);
+    Object.assign(c, { type: e.target.value, mods: 0, usage: null, media: 0, mouse: null, zoom: null });
+    // knob: turning right zooms in, left zooms out
+    if (c.type === 'zoom') c.zoom = +e.target.dataset.k === 4 ? 'out' : 'in';
+    if (c.type === 'key') rec = +e.target.dataset.k;
+    markDirty(); render();
+  });
+  box.querySelectorAll('select[data-field="media"]').forEach(s => s.onchange = e => { cfgOf(+e.target.dataset.k).media = +e.target.value || 0; markDirty(); });
+  box.querySelectorAll('select[data-field="mouse"]').forEach(s => s.onchange = e => { cfgOf(+e.target.dataset.k).mouse = MOUSE[+e.target.value][1]; markDirty(); });
+  box.querySelectorAll('select[data-field="zoom"]').forEach(s => s.onchange = e => { cfgOf(+e.target.dataset.k).zoom = e.target.value; markDirty(); });
+  box.querySelectorAll('button[data-rec]').forEach(b => b.onclick = () => { rec = +b.dataset.rec; render(); });
+  $('recording') && $('recording').scrollIntoView({ block: 'nearest' });
+}
+function inner(idx, c) {
+  if (c.type === 'key') {
+    const combo = c.usage ? comboText(c) : 'Nog niets gekozen';
+    return `<div class="combo">${combo}</div>
+      <button data-rec="${idx}" class="${rec===idx?'on':''}">${rec===idx?'Druk nu de toets(combinatie)…':'Neem toets op'}</button>`;
+  }
+  if (c.type === 'media') return `<select data-k="${idx}" data-field="media">${MEDIA.map(([n,v]) => `<option value="${v ?? 0}" ${(v??0)===c.media?'selected':''}>${n}</option>`).join('')}</select>`;
+  if (c.type === 'mouse') {
+    const cur = MOUSE.findIndex(([, v]) => JSON.stringify(v) === JSON.stringify(c.mouse));
+    return `<select data-k="${idx}" data-field="mouse">${MOUSE.map(([n], i) => `<option value="${i}" ${i===(cur<0?0:cur)?'selected':''}>${n}</option>`).join('')}</select>`;
+  }
+  if (c.type === 'zoom') return `<select data-k="${idx}" data-field="zoom">
+      <option value="in" ${c.zoom==='in'?'selected':''}>Inzoomen</option>
+      <option value="out" ${c.zoom==='out'?'selected':''}>Uitzoomen</option></select>`;
+  return '<span class="hint">Doet niets</span>';
+}
+function comboText(c) {
+  const names = [];
+  if (c.mods & 1) names.push('Ctrl'); if (c.mods & 2) names.push('Shift'); if (c.mods & 4) names.push('Alt'); if (c.mods & 8) names.push('Win');
+  const key = Object.entries(HID).find(([, v]) => v === c.usage)?.[0] ?? '0x' + c.usage.toString(16);
+  return [...names, KEY_LABEL[key] ?? key.replace('Key', '').replace('Digit', '')].join(' + ');
+}
+
+// ---- recording keyboard combos
+window.addEventListener('keydown', e => {
+  if (rec === null) return;
+  e.preventDefault();
+  if (MOD_BITS[e.code] !== undefined) return;           // modifiers alone are not a key
+  const usage = HID[e.code];
+  if (!usage) return;                                  // unsupported key
+  const c = cfgOf(rec);
+  c.mods = (e.ctrlKey ? 1 : 0) | (e.shiftKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
+  c.usage = usage; c.type = 'key';
+  rec = null; markDirty(); render();
+});
+
+// ---- packets (spec: report 0x03, 64 bytes, 20 ms pause between packets)
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const reportLen = 64;
+const txlog = [];
+async function send(bytes) {
+  const buf = new Uint8Array(reportLen); buf.set(bytes);
+  txlog.push('TX: ' + [...buf.slice(0, 16)].map(b => b.toString(16).padStart(2, '0').toUpperCase()).join(' ') + ' ...');
+  $('log').textContent = txlog.join('\n');
+  await device.sendReport(REPORT_ID, buf);
+  await sleep(25);
+}
+// The knob answers on 0x04-0x06 on some firmware and 0x0D-0x0F on other: write both.
+const hwIndices = idx => idx <= 3 ? [idx] : [idx, idx + 9];
+// Three packet layouts are known for this kind of pad; which one a pad takes differs per firmware.
+//  A = the spec / "CH552 Output" in the other configurator
+//  B = "rorym ch552": no layer select, modifier and key right after the step count
+//  C = reverse-engineered vendor tool (meowpc): layers 0-2, layer in the high nibble, a priming row then the step row
+async function saveAll() {
+  txlog.length = 0;
+  const fmt = $('fmt').value;
+  const L = fmt === 'C' ? layer - 1 : layer;
+  if (fmt !== 'B') await send([0xA1, L]);                    // select layer
+  for (const k of KEYS) {
+    const c = cfgOf(k.idx);
+    let key = null;
+    if (c.type === 'zoom' && c.zoom) key = ZOOM[c.zoom];
+    else if (c.type === 'key' && c.usage) key = { mods: c.mods, usage: c.usage };
+    for (const idx of hwIndices(k.idx)) {
+      const head = t => fmt === 'C' ? ((L << 4) | t) : t;
+      if (key) {
+        if (fmt === 'A') await send([idx, 0x01, 1, 0x00, key.mods, key.usage]);
+        if (fmt === 'B') await send([idx, 0x01, 1, key.mods, key.usage]);
+        if (fmt === 'C') { await send([idx, head(1), 1, 0x00, key.mods, 0x00]); await send([idx, head(1), 1, 0x01, key.mods, key.usage]); }
+      } else if (c.type === 'media' && c.media) {
+        await send([idx, head(2), c.media & 0xFF, (c.media >> 8) & 0xFF]);
+      } else if (c.type === 'mouse' && c.mouse) {
+        if (fmt === 'B') await send([idx, 0x03, c.mouse.btn ?? 0, c.mouse.wheel ?? 0]);
+        else await send([idx, head(3), c.mouse.btn ?? 0, 0x00, 0x00, c.mouse.wheel ?? 0x00]);
+      } else {
+        await send([idx]);                                     // empty = no action
+      }
+    }
+  }
+  await send([0xAA, 0xAA]);                                    // commit keys to flash
+  try { localStorage.setItem('macropad-fmt', fmt); } catch {}
+}
+// Lights are separate and untested on this pad: only sent when asked.
+async function saveLed() {
+  await send([0xB0, 0x08, +$('ledMode').value]);
+  await send([0xAA, 0xA1]);
+}
+
+// ---- connect
+// The pad shows up as several interfaces; only the vendor one (usage page 0xFF00) with an output report takes config.
+const writable = d => d.vendorId === VID && d.productId === PID &&
+  d.collections.some(c => c.usagePage >= 0xFF00 && (c.outputReports || []).some(r => r.reportId === REPORT_ID));
+async function findDevice() {
+  return (await navigator.hid.getDevices()).find(writable) || null;
+}
+$('connect').onclick = async () => {
+  try {
+    let d = await findDevice();
+    if (!d) {
+      const picked = await navigator.hid.requestDevice({ filters: [{ vendorId: VID, productId: PID }] });
+      if (!picked.length) return;
+      d = picked.find(writable) || await findDevice();
+      if (!d) { setStatus('Macropad gevonden, maar zonder instel-interface. Steek hem opnieuw in en probeer opnieuw.', 'bad'); return; }
+    }
+    if (!d) return;
+    if (!d.opened) await d.open();
+    device = d;
+    setStatus('Verbonden: ' + (d.productName || 'macropad'), 'ok');
+    $('save').disabled = false; $('ledSave').disabled = false;
+  } catch (err) {
+    setStatus('Kon niet verbinden: ' + err.message, 'bad');
+  }
+};
+$('save').onclick = async () => {
+  if (!device) return;
+  $('save').disabled = true; $('savemsg').textContent = 'Bezig…';
+  try {
+    await saveAll();
+    dirty = false;
+    $('savemsg').textContent = 'Opgeslagen op het macropad.';
+  } catch (err) {
+    $('savemsg').textContent = 'Opslaan mislukt: ' + err.message;
+  } finally {
+    $('save').disabled = !device;
+  }
+};
+
+// layer buttons
+document.querySelectorAll('#layers button').forEach(b => b.onclick = () => {
+  layer = +b.dataset.layer; rec = null;
+  document.querySelectorAll('#layers button').forEach(x => x.classList.toggle('on', x === b));
+  render();
+});
+$('ledSave').onclick = async () => {
+  if (!device) return;
+  $('ledmsg').textContent = 'Bezig…';
+  try { await saveLed(); $('ledmsg').textContent = 'Verstuurd.'; }
+  catch (err) { $('ledmsg').textContent = 'Mislukt: ' + err.message; }
+};
+
+// no WebHID: tell the user
+if (!('hid' in navigator)) {
+  setStatus('Deze browser kan het macropad niet bereiken. Gebruik Chrome of Edge.', 'bad');
+  $('connect').disabled = true;
+}
+try { const f = localStorage.getItem('macropad-fmt'); if (f) $('fmt').value = f; } catch {}
+render();
+</script>
+</body>
+</html>
