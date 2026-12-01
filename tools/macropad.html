@@ -264,7 +264,8 @@ async function saveLed() {
 
 // ---- connect
 // The pad shows up as several interfaces; only the vendor one (usage page 0xFF00) with an output report takes config.
-const writable = d => d.vendorId === VID && d.productId === PID &&
+// Any 1189 pad is accepted (the 12-key versions have other product ids); the status shows which one it is.
+const writable = d => d.vendorId === VID &&
   d.collections.some(c => c.usagePage >= 0xFF00 && (c.outputReports || []).some(r => r.reportId === REPORT_ID));
 async function findDevice() {
   return (await navigator.hid.getDevices()).find(writable) || null;
@@ -273,7 +274,7 @@ $('connect').onclick = async () => {
   try {
     let d = await findDevice();
     if (!d) {
-      const picked = await navigator.hid.requestDevice({ filters: [{ vendorId: VID, productId: PID }] });
+      const picked = await navigator.hid.requestDevice({ filters: [{ vendorId: VID }] });
       if (!picked.length) return;
       d = picked.find(writable) || await findDevice();
       if (!d) { setStatus('Macropad gevonden, maar zonder instel-interface. Steek hem opnieuw in en probeer opnieuw.', 'bad'); return; }
@@ -281,7 +282,9 @@ $('connect').onclick = async () => {
     if (!d) return;
     if (!d.opened) await d.open();
     device = d;
-    setStatus('Verbonden: ' + (d.productName || 'macropad'), 'ok');
+    const hex = n => n.toString(16).toUpperCase().padStart(4, '0');
+    setStatus(`Verbonden: ${d.productName || 'macropad'} (${hex(d.vendorId)}:${hex(d.productId)})` +
+      (d.productId === PID ? '' : ' – ander model dan 8890, nog niet getest'), 'ok');
     $('save').disabled = false; $('ledSave').disabled = false;
   } catch (err) {
     setStatus('Kon niet verbinden: ' + err.message, 'bad');
