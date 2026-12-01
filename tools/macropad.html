@@ -155,7 +155,7 @@ const HID = {
 };
 const KEY_LABEL = { Minus:'-', Equal:'=', NumpadAdd:'Num +', NumpadSubtract:'Num -' };
 // Zoom = Ctrl + '=' (the '+' key) and Ctrl + '-': works in browsers, Office, Explorer and most apps.
-const ZOOM = { in: { mods: 1, usage: 0x2E }, out: { mods: 1, usage: 0x2D } };
+const ZOOM = { in: { mods: 1, usage: 0x2E }, out: { mods: 1, usage: 0x2D }, reset: { mods: 1, usage: 0x27 } };   // reset = Ctrl + 0
 const MOD_BITS = { ControlLeft:1, ShiftLeft:2, AltLeft:4, MetaLeft:8, ControlRight:1, ShiftRight:2, AltRight:4, MetaRight:8 };
 
 // ---- state: per layer, per key: { type: 'key'|'media'|'mouse'|'none', mods, usage, media, mouse }
@@ -206,7 +206,9 @@ function render() {
     Object.assign(c, { type: e.target.value, mods: 0, usage: null, media: 0, mouse: null, zoom: null });
     // knob: turning right zooms in, left zooms out
     const kk = KEYS.find(x => x.idx === +e.target.dataset.k);
-    if (c.type === 'zoom') c.zoom = (model === '8890' ? +e.target.dataset.k === 4 : kk && kk.knob && kk.dir === 0) ? 'out' : 'in';
+    // knob: left zooms out, right zooms in, pressing resets
+    const dir = model === '8890' ? +e.target.dataset.k - 4 : kk && kk.knob ? kk.dir : -1;
+    if (c.type === 'zoom') c.zoom = dir === 0 ? 'out' : dir === 1 ? 'reset' : 'in';
     if (c.type === 'key') rec = +e.target.dataset.k;
     markDirty(); render();
   });
@@ -229,7 +231,8 @@ function inner(idx, c) {
   }
   if (c.type === 'zoom') return `<select data-k="${idx}" data-field="zoom">
       <option value="in" ${c.zoom==='in'?'selected':''}>Inzoomen</option>
-      <option value="out" ${c.zoom==='out'?'selected':''}>Uitzoomen</option></select>`;
+      <option value="out" ${c.zoom==='out'?'selected':''}>Uitzoomen</option>
+      <option value="reset" ${c.zoom==='reset'?'selected':''}>Zoom terug naar 100%</option></select>`;
   return '<span class="hint">Doet niets</span>';
 }
 function comboText(c) {
