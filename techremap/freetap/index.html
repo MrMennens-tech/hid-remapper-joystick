@@ -134,7 +134,7 @@ const T = {
   inputs:["Hoofdknop","Jack tip","Jack ring 1","Jack ring 2"],
   types:["Niets","Gamepadknop","Toets","Muisklik"],
   mouse:["Links","Rechts","Midden"],pad:"knop",
-  capture:"klik en druk een toets",press:"druk nu een toets…",
+  capture:"klik en druk een toets(combinatie)",press:"druk nu de toets(combinatie)…",
   saved:"Opgeslagen ✓",saved_rb:"Opgeslagen ✓ De ontvanger herstart nu (toetsenbord/muis aan of uit). Klik daarna opnieuw op Verbinden.",
   err:"Mislukt: ",notfound:"Geen ontvanger gekozen.",conn_ok:"Verbonden",lost:"Verbinding verbroken.",
   c_defaults:"Alle knoppen terug naar gamepadknoppen 1-16?",c_forget:"Alle gekoppelde knoppen vergeten? Je moet ze daarna opnieuw koppelen.",c_uf2:"De ontvanger gaat naar de UF2-bootloader. Er verschijnt een schijf UF2BOOT: sleep daar het nieuwe .uf2-bestand op.",
@@ -151,7 +151,7 @@ const T = {
   inputs:["Main switch","Jack tip","Jack ring 1","Jack ring 2"],
   types:["Nothing","Gamepad button","Key","Mouse click"],
   mouse:["Left","Right","Middle"],pad:"button",
-  capture:"click and press a key",press:"press a key now…",
+  capture:"click and press a key (combination)",press:"press the key (combination) now…",
   saved:"Saved ✓",saved_rb:"Saved ✓ The receiver restarts now (keyboard/mouse on or off). Then click Connect again.",
   err:"Failed: ",notfound:"No receiver selected.",conn_ok:"Connected",lost:"Connection lost.",
   c_defaults:"Reset all inputs to gamepad buttons 1-16?",c_forget:"Forget all paired buttons? You will need to pair them again.",c_uf2:"The receiver enters the UF2 bootloader. A drive UF2BOOT appears: drag the new .uf2 file onto it.",
@@ -177,6 +177,12 @@ for(let i=0;i<10;i++) KEYS["Numpad"+i]=[i?0x58+i:0x62,"Num "+i];
 const USAGE_NAME = {}; Object.values(KEYS).forEach(([u,n])=>USAGE_NAME[u]=n);
 const MODS = [["Ctrl",0x01],["Shift",0x02],["Alt",0x04],["Win/⌘",0x08]];
 const MOD_CODES = {ControlLeft:0x01,ShiftLeft:0x02,AltLeft:0x04,MetaLeft:0x08,ControlRight:0x10,ShiftRight:0x20,AltRight:0x40,MetaRight:0x80};
+/* "Ctrl + Shift + S": modifiers (left or right) plus the key, as one readable text */
+function comboText(m){
+  const parts = MODS.filter(([n,b])=>m.mod & (b | b<<4)).map(([n])=>n);
+  if (m.code) parts.push(USAGE_NAME[m.code] || ("0x"+m.code.toString(16)));
+  return parts.join(" + ");
+}
 
 let dev = null, map = [], info = null, cur = 0, live = 0, capturing = null;
 
@@ -257,12 +263,12 @@ function render(){
       s2.value=m.code; s2.onchange=()=>{m.code=+s2.value;dirty();}; tdV.appendChild(s2);
     } else if (m.type===2){
       const c=document.createElement("input"); c.type="text"; c.readOnly=true; c.className="cap";
-      c.value = m.code ? (USAGE_NAME[m.code]||("0x"+m.code.toString(16))) : (m.mod?"":t("capture"));
-      c.onclick=()=>{capturing={m,c}; c.classList.add("wait"); c.value=t("press");};
+      c.value = (m.code || m.mod) ? comboText(m) : t("capture");
+      c.onclick=()=>{heldMods=0; capturing={m,c}; c.classList.add("wait"); c.value=t("press");};
       c.onblur=()=>{ if(capturing&&capturing.c===c){capturing=null;render();} };
       tdV.appendChild(c); tdV.appendChild(document.createElement("br"));
       MODS.forEach(([n,b])=>{const l=document.createElement("label");l.className="m";const x=document.createElement("input");x.type="checkbox";x.checked=!!(m.mod&b);
-        x.onchange=()=>{m.mod = x.checked ? (m.mod|b) : (m.mod&~b); dirty();}; l.append(x," "+n); tdV.appendChild(l);});
+        x.onchange=()=>{m.mod = x.checked ? (m.mod|b) : (m.mod&~(b|b<<4)); c.value = (m.code||m.mod) ? comboText(m) : t("capture"); dirty();}; l.append(x," "+n); tdV.appendChild(l);});
     } else if (m.type===3){
       const s3=document.createElement("select");
       t("mouse").forEach((n,j)=>{const o=document.createElement("option");o.value=1<<j;o.textContent=n;s3.appendChild(o);});
@@ -271,14 +277,23 @@ function render(){
     tr.append(nm,tdT,tdV); rows.appendChild(tr);
   }
 }
+/* Hold the modifiers and press the key (Ctrl+Shift+S). A modifier pressed and released on its own is stored on its own. */
+let heldMods = 0;
 document.addEventListener("keydown", e=>{
   if (!capturing) return;
   e.preventDefault();
   const {m,c} = capturing;
-  if (MOD_CODES[e.code]) { m.mod |= MOD_CODES[e.code]; m.code = 0; }
-  else if (KEYS[e.code]) { m.code = KEYS[e.code][0]; }
-  else return;
-  capturing = null; c.classList.remove("wait"); dirty(); render();
+  if (MOD_CODES[e.code]) { heldMods |= MOD_CODES[e.code]; c.value = comboText({mod:heldMods,code:0}) + " + …"; return; }
+  if (!KEYS[e.code]) return;
+  m.code = KEYS[e.code][0]; m.mod = heldMods;
+  heldMods = 0; capturing = null; c.classList.remove("wait"); dirty(); render();
+});
+document.addEventListener("keyup", e=>{
+  if (!capturing || !MOD_CODES[e.code]) return;
+  e.preventDefault();
+  const {m,c} = capturing;
+  m.mod = heldMods; m.code = 0;
+  heldMods = 0; capturing = null; c.classList.remove("wait"); dirty(); render();
 });
 function dirty(){ $("saveMsg").textContent = ""; }
 
