@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FreeTap instellen · Mennens.Tech</title>
+<style>
+/* TechRemap look: same tokens, light/dark theme shared with TechRemap ("techremap-theme"). */
+:root{color-scheme:dark;--bg:#0B0B13;--surface-1:#11111C;--surface-2:#181826;--surface-3:#1F1F30;--border:#2C2C44;--border-hi:#3E3E5C;
+ --accent:#5B7FEF;--accent-hi:#7A9FFF;--text-1:#EEEEFF;--text-2:#9090B8;--text-3:#6A6A92;--ok:#4ADE80;--bad:#F87171;--soft:#181826;
+ --font:-apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){color-scheme:light;--bg:#F3F4FA;--surface-1:#FFFFFF;--surface-2:#F1F2F8;--surface-3:#E3E6F1;
+ --border:#CFD3E1;--border-hi:#9FA5BD;--accent:#2F55D4;--accent-hi:#1E3FB0;--text-1:#14152A;--text-2:#44475F;--text-3:#63667F;--ok:#128A43;--bad:#D92D2D;--soft:#EEF1FC}}
+:root[data-theme="light"]{color-scheme:light;--bg:#F3F4FA;--surface-1:#FFFFFF;--surface-2:#F1F2F8;--surface-3:#E3E6F1;
+ --border:#CFD3E1;--border-hi:#9FA5BD;--accent:#2F55D4;--accent-hi:#1E3FB0;--text-1:#14152A;--text-2:#44475F;--text-3:#63667F;--ok:#128A43;--bad:#D92D2D;--soft:#EEF1FC}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{background:var(--bg);color:var(--text-1);font-family:var(--font);font-size:14px;line-height:1.45;padding:24px max(16px,env(safe-area-inset-left,0px)) 48px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;max-width:860px;margin:0 auto}
+.brand{display:flex;align-items:center;gap:8px}
+.brand b{font-size:20px;font-weight:700;letter-spacing:-0.01em}
+.brand span{font-size:12px;color:var(--text-3)}
+.mt-logo{display:inline-block;width:152px;height:19px;background:var(--text-2);-webkit-mask:url(../mennens-tech.png) center/contain no-repeat;mask:url(../mennens-tech.png) center/contain no-repeat}
+.mt-logo:hover{background:var(--text-1)}
+header .sp{flex:1}
+.back{color:var(--text-2);text-decoration:none;font-size:13px}
+.back:hover{color:var(--text-1)}
+.pills{display:flex;gap:6px}
+.pills button,.lang button{font:inherit;font-size:13px;color:var(--text-2);background:var(--surface-1);border:1px solid var(--border);border-radius:999px;padding:6px 14px;cursor:pointer}
+.pills button:hover,.lang button:hover{border-color:var(--border-hi);color:var(--text-1)}
+.pills button.on,.lang button.on{background:var(--surface-3);border-color:var(--accent);color:var(--text-1)}
+main{max-width:860px;margin:0 auto;padding:8px 0 0}
+.card{background:var(--surface-1);border:1px solid var(--border);border-radius:18px;padding:16px;margin:16px 0}
+.btn{font:inherit;font-size:13px;font-weight:600;cursor:pointer;border-radius:10px;padding:8px 14px;background:var(--accent);border:1px solid var(--accent);color:#fff}
+.btn:hover{background:var(--accent-hi)}
+.btn.ghost{background:var(--surface-2);border-color:var(--border-hi);color:var(--text-1)}
+.btn.ghost:hover{background:var(--surface-3)}
+.btn.danger{background:var(--surface-2);border-color:var(--bad);color:var(--bad)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn:focus-visible,select:focus-visible,input:focus-visible,.tab:focus-visible{outline:2px solid var(--accent-hi);outline-offset:2px}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.muted{color:var(--text-3)}
+.note{background:var(--soft);border:1px dashed var(--border-hi);border-radius:10px;padding:10px 14px;font-size:13px;color:var(--text-2);margin:10px 0}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--border);margin-bottom:12px;overflow-x:auto}
+.tab{font:inherit;font-size:14px;font-weight:600;color:var(--text-2);background:none;border:none;border-bottom:3px solid transparent;padding:10px 14px;cursor:pointer;white-space:nowrap}
+.tab.on{color:var(--text-1);border-bottom-color:var(--accent)}
+.tab .st{font-size:12px;font-weight:400;color:var(--text-3);margin-left:6px}
+table{width:100%;border-collapse:collapse}
+td{padding:10px 6px;border-bottom:1px solid var(--border);vertical-align:middle}
+td.nm{width:34%;font-weight:600}
+.dot{display:inline-block;width:14px;height:14px;border-radius:50%;border:2px solid var(--border-hi);margin-right:8px;vertical-align:-2px;transition:background .05s}
+.dot.on{background:var(--accent);border-color:var(--accent);box-shadow:0 0 10px var(--accent)}
+select,input[type=text]{font:inherit;font-size:13px;padding:7px 10px;border:1px solid var(--border-hi);border-radius:10px;background:var(--surface-2);color:var(--text-1)}
+.cap{min-width:150px;cursor:pointer}
+.cap.wait{outline:2px solid var(--accent)}
+label.m{font-size:13px;color:var(--text-2);margin-right:10px;white-space:nowrap}
+#status{font-weight:600;color:var(--text-2)}
+.hide{display:none!important}
+.foot{margin-top:28px;padding-top:16px;border-top:1px solid var(--border);color:var(--text-3);font-size:12px}
+.foot a{color:var(--text-2)}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><b>FreeTap</b><span>by</span><a class="mt-logo" href="https://www.mennens.tech/" target="_blank" rel="noopener" aria-label="Mennens.Tech"></a></div>
+  <span class="sp"></span>
+  <a class="back" href="../" data-t="back"></a>
+  <span class="pills" id="themes"><button data-theme-set="dark" data-t="dark"></button><button data-theme-set="light" data-t="light"></button></span>
+  <span class="lang pills"><button data-l="nl" class="on">NL</button><button data-l="en">EN</button></span>
+</header>
+<main>
+  <div class="card" id="nohid">
+    <b data-t="nohid_t"></b>
+    <p class="muted" data-t="nohid_p"></p>
+  </div>
+
+  <div class="card" id="connect">
+    <p data-t="intro"></p>
+    <div class="row">
+      <button class="btn" id="bConnect" data-t="connect"></button>
+      <span id="status" class="muted"></span>
+    </div>
+  </div>
+
+  <div id="cfg" class="hide">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div><b data-t="receiver"></b> <span id="info" class="muted"></span></div>
+        <button class="btn ghost" id="bDisc" data-t="disconnect"></button>
+      </div>
+      <div id="modeNote" class="note hide" data-t="in_note"></div>
+    </div>
+
+    <div class="card">
+      <div class="tabs" id="tabs"></div>
+      <table><tbody id="rows"></tbody></table>
+      <p class="muted" style="font-size:.9rem" data-t="test_hint"></p>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="bSave" data-t="save"></button>
+        <button class="btn ghost" id="bCopy" data-t="copy"></button>
+        <span id="saveMsg" class="muted"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <b data-t="more"></b>
+      <div class="row" style="margin-top:10px">
+        <button class="btn ghost" id="bDefaults" data-t="defaults"></button>
+        <button class="btn danger" id="bForget" data-t="forget"></button>
+        <button class="btn ghost hide" id="bUf2" data-t="uf2"></button>
+      </div>
+      <div class="row hide" id="confirmRow" style="margin-top:10px">
+        <span id="confirmTxt"></span>
+        <button class="btn danger" id="bYes" data-t="yes"></button>
+        <button class="btn ghost" id="bNo" data-t="no"></button>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot" data-t="foot"></div>
+</main>
+
+<script>
+"use strict";
+const VID = 0x1209, PID = 0x0001, RID_CFG = 4, RID_LIVE = 5, CFG_VER = 1;
+const T = {
+ nl:{nohid_t:"Deze browser kan niet met de ontvanger praten.",nohid_p:"Open deze pagina in Google Chrome of Microsoft Edge op een computer (Windows, Mac, Linux of Chromebook).",
+  intro:"Steek de ontvanger in deze computer en klik op Verbinden. Kies daarna per knop wat elke ingang doet: een gamepadknop, een toets of een muisklik. De instellingen worden in de ontvanger zelf opgeslagen.",
+  connect:"Verbinden",disconnect:"Loskoppelen",receiver:"Ontvanger",save:"Opslaan in ontvanger",copy:"Kopieer naar alle knoppen",
+  more:"Overig",defaults:"Fabrieksinstellingen",forget:"Vergeet alle gekoppelde knoppen",uf2:"Firmware bijwerken (UF2)",yes:"Ja, doen",no:"Annuleren",
+  btn:"Knop",paired:"gekoppeld",free:"vrij",batt:"batterij",
+  in_note:"De ontvanger staat in stand IN: de jacks zijn ingangen. Knop 1 = J1 (tip, ring 1, ring 2), Knop 2 = J2.",
+  test_hint:"Druk op een knop: het bolletje licht op. Zo zie je meteen welke regel bij welke schakelaar hoort.",
+  inputs:["Hoofdknop","Jack tip","Jack ring 1","Jack ring 2"],
+  types:["Niets","Gamepadknop","Toets","Muisklik"],
+  mouse:["Links","Rechts","Midden"],pad:"knop",
+  capture:"klik en druk een toets",press:"druk nu een toets…",
+  saved:"Opgeslagen ✓",saved_rb:"Opgeslagen ✓ De ontvanger herstart nu (toetsenbord/muis aan of uit). Klik daarna opnieuw op Verbinden.",
+  err:"Mislukt: ",notfound:"Geen ontvanger gekozen.",conn_ok:"Verbonden",lost:"Verbinding verbroken.",
+  c_defaults:"Alle knoppen terug naar gamepadknoppen 1-16?",c_forget:"Alle gekoppelde knoppen vergeten? Je moet ze daarna opnieuw koppelen.",c_uf2:"De ontvanger gaat naar de UF2-bootloader. Er verschijnt een schijf UF2BOOT: sleep daar het nieuwe .uf2-bestand op.",
+  done:"Gedaan ✓",fw:"firmware",inmode:"stand IN",outmode:"draadloos",
+  back:"← Terug naar TechRemap",dark:"Donker",light:"Licht",
+  foot:"Werkt met de FreeTap-ontvanger (firmware v0.3 of nieuwer). Er wordt niets naar internet gestuurd: de pagina praat alleen via USB met de ontvanger."},
+ en:{nohid_t:"This browser cannot talk to the receiver.",nohid_p:"Open this page in Google Chrome or Microsoft Edge on a computer (Windows, Mac, Linux or Chromebook).",
+  intro:"Plug the receiver into this computer and click Connect. Then choose per button what each input does: a gamepad button, a key or a mouse click. Settings are stored in the receiver itself.",
+  connect:"Connect",disconnect:"Disconnect",receiver:"Receiver",save:"Save to receiver",copy:"Copy to all buttons",
+  more:"More",defaults:"Factory settings",forget:"Forget all paired buttons",uf2:"Update firmware (UF2)",yes:"Yes, do it",no:"Cancel",
+  btn:"Button",paired:"paired",free:"free",batt:"battery",
+  in_note:"The receiver is in IN mode: the jacks are inputs. Button 1 = J1 (tip, ring 1, ring 2), Button 2 = J2.",
+  test_hint:"Press a switch: its dot lights up, so you see which row belongs to which switch.",
+  inputs:["Main switch","Jack tip","Jack ring 1","Jack ring 2"],
+  types:["Nothing","Gamepad button","Key","Mouse click"],
+  mouse:["Left","Right","Middle"],pad:"button",
+  capture:"click and press a key",press:"press a key now…",
+  saved:"Saved ✓",saved_rb:"Saved ✓ The receiver restarts now (keyboard/mouse on or off). Then click Connect again.",
+  err:"Failed: ",notfound:"No receiver selected.",conn_ok:"Connected",lost:"Connection lost.",
+  c_defaults:"Reset all inputs to gamepad buttons 1-16?",c_forget:"Forget all paired buttons? You will need to pair them again.",c_uf2:"The receiver enters the UF2 bootloader. A drive UF2BOOT appears: drag the new .uf2 file onto it.",
+  done:"Done ✓",fw:"firmware",inmode:"IN mode",outmode:"wireless",
+  back:"← Back to TechRemap",dark:"Dark",light:"Light",
+  foot:"Works with the FreeTap receiver (firmware v0.3 or newer). Nothing is sent to the internet: the page only talks to the receiver over USB."}
+};
+let L = (navigator.language||"nl").startsWith("nl") ? "nl" : "en";
+const t = k => T[L][k];
+
+/* KeyboardEvent.code -> HID usage (keyboard page 0x07) */
+const KEYS = {};
+"abcdefghijklmnopqrstuvwxyz".split("").forEach((c,i)=>KEYS["Key"+c.toUpperCase()]=[0x04+i,c.toUpperCase()]);
+"1234567890".split("").forEach((c,i)=>KEYS["Digit"+c]=[0x1E+i,c]);
+Object.assign(KEYS,{Enter:[0x28,"Enter"],Escape:[0x29,"Esc"],Backspace:[0x2A,"Backspace"],Tab:[0x2B,"Tab"],Space:[0x2C,"Spatie / Space"],
+ Minus:[0x2D,"-"],Equal:[0x2E,"="],BracketLeft:[0x2F,"["],BracketRight:[0x30,"]"],Backslash:[0x31,"\\"],Semicolon:[0x33,";"],Quote:[0x34,"'"],
+ Backquote:[0x35,"`"],Comma:[0x36,","],Period:[0x37,"."],Slash:[0x38,"/"],CapsLock:[0x39,"CapsLock"],
+ PrintScreen:[0x46,"PrintScreen"],ScrollLock:[0x47,"ScrollLock"],Pause:[0x48,"Pause"],Insert:[0x49,"Insert"],Home:[0x4A,"Home"],PageUp:[0x4B,"PageUp"],
+ Delete:[0x4C,"Delete"],End:[0x4D,"End"],PageDown:[0x4E,"PageDown"],ArrowRight:[0x4F,"→"],ArrowLeft:[0x50,"←"],ArrowDown:[0x51,"↓"],ArrowUp:[0x52,"↑"],
+ NumpadEnter:[0x58,"Num Enter"],ContextMenu:[0x65,"Menu"],IntlBackslash:[0x64,"<>"]});
+for(let i=1;i<=12;i++) KEYS["F"+i]=[0x39+i,"F"+i];
+for(let i=0;i<10;i++) KEYS["Numpad"+i]=[i?0x58+i:0x62,"Num "+i];
+const USAGE_NAME = {}; Object.values(KEYS).forEach(([u,n])=>USAGE_NAME[u]=n);
+const MODS = [["Ctrl",0x01],["Shift",0x02],["Alt",0x04],["Win/⌘",0x08]];
+const MOD_CODES = {ControlLeft:0x01,ShiftLeft:0x02,AltLeft:0x04,MetaLeft:0x08,ControlRight:0x10,ShiftRight:0x20,AltRight:0x40,MetaRight:0x80};
+
+let dev = null, map = [], info = null, cur = 0, live = 0, capturing = null;
+
+function applyLang(){
+  document.documentElement.lang = L;
+  document.querySelectorAll("[data-t]").forEach(e=>e.textContent=t(e.dataset.t));
+  document.querySelectorAll(".lang button").forEach(b=>b.classList.toggle("on",b.dataset.l===L));
+  if (dev) render();
+}
+document.querySelectorAll(".lang button").forEach(b=>b.onclick=()=>{L=b.dataset.l;applyLang();});
+
+const $ = id => document.getElementById(id);
+if (!("hid" in navigator)) { $("connect").classList.add("hide"); } else { $("nohid").classList.add("hide"); }
+
+async function readCfg(){
+  const dv = await dev.receiveFeatureReport(RID_CFG);
+  let b = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+  if (b[0] === RID_CFG && b.length >= 64) b = b.subarray(1);   /* some OSes include the ID */
+  if (b[0] !== CFG_VER) throw new Error("firmware " + b[0]);
+  map = [];
+  for (let i=0;i<16;i++) map.push({type:b[2+i*3],code:b[3+i*3],mod:b[4+i*3]});
+  info = {flags:b[1], paired:b[50], batt:Array.from(b.subarray(51,55)), fw:b[55]+"."+b[56]};
+}
+async function sendCmd(cmd){
+  const d = new Uint8Array(63); d[0]=CFG_VER; d[1]=cmd;
+  if (cmd===0) map.forEach((m,i)=>{d[2+i*3]=m.type;d[3+i*3]=m.code;d[4+i*3]=m.mod;});
+  await dev.sendFeatureReport(RID_CFG, d);
+}
+function needsFull(m){return m.some(e=>e.type===2||e.type===3);}
+
+$("bConnect").onclick = async ()=>{
+  try{
+    const ds = await navigator.hid.requestDevice({filters:[{vendorId:VID,productId:PID,usagePage:0xFF00}]});
+    if (!ds.length){ $("status").textContent=t("notfound"); return; }
+    dev = ds[0]; if (!dev.opened) await dev.open();
+    dev.addEventListener("inputreport", e=>{
+      if (e.reportId!==RID_LIVE) return;
+      live = e.data.getUint8(0) | (e.data.getUint8(1)<<8);
+      info && (info.paired = e.data.getUint8(3));
+      document.querySelectorAll(".dot").forEach(d=>d.classList.toggle("on", !!(live & (1<<+d.dataset.i))));
+      document.querySelectorAll(".tab").forEach((b,s)=>b.style.boxShadow = (live>>(4*s))&15 ? "inset 0 -3px 0 var(--accent)" : "");
+    });
+    await readCfg();
+    $("status").textContent = t("conn_ok");
+    $("connect").classList.add("hide"); $("cfg").classList.remove("hide");
+    render();
+  }catch(e){ $("status").textContent = t("err") + e.message; }
+};
+navigator.hid && navigator.hid.addEventListener("disconnect", e=>{ if (e.device===dev){ dev=null; $("cfg").classList.add("hide"); $("connect").classList.remove("hide"); $("status").textContent=t("lost"); }});
+$("bDisc").onclick = async ()=>{ try{await dev.close();}catch(e){} dev=null; $("cfg").classList.add("hide"); $("connect").classList.remove("hide"); $("status").textContent=""; };
+
+function render(){
+  const inMode = info.flags & 1;
+  $("info").textContent = `· ${t("fw")} v${info.fw} · ${inMode?t("inmode"):t("outmode")}`;
+  $("modeNote").classList.toggle("hide", !inMode);
+  $("bUf2").classList.toggle("hide", !(info.flags & 4));
+  const tabs = $("tabs"); tabs.innerHTML = "";
+  for (let s=0;s<4;s++){
+    const b = document.createElement("button"); b.className = "tab" + (s===cur?" on":"");
+    const p = info.paired & (1<<s), v = info.batt[s]*20;
+    b.innerHTML = `${t("btn")} ${s+1}<span class="st">${p ? t("paired") + (v? " · " + (v/1000).toFixed(2) + " V":"") : t("free")}</span>`;
+    b.onclick = ()=>{cur=s;render();}; tabs.appendChild(b);
+  }
+  const rows = $("rows"); rows.innerHTML = "";
+  for (let k=0;k<4;k++){
+    const i = cur*4+k, m = map[i], tr = document.createElement("tr");
+    const nm = document.createElement("td"); nm.className="nm";
+    nm.innerHTML = `<span class="dot${live&(1<<i)?" on":""}" data-i="${i}"></span>${t("inputs")[k]}`;
+    const tdT = document.createElement("td"), sel = document.createElement("select");
+    t("types").forEach((n,v)=>{const o=document.createElement("option");o.value=v;o.textContent=n;sel.appendChild(o);});
+    sel.value = m.type;
+    sel.onchange = ()=>{ m.type=+sel.value; m.code = m.type===1?i+1:m.type===2?0x2C:m.type===3?1:0; m.mod=0; dirty(); render(); };
+    tdT.appendChild(sel);
+    const tdV = document.createElement("td");
+    if (m.type===1){
+      const s2=document.createElement("select");
+      for(let n=1;n<=16;n++){const o=document.createElement("option");o.value=n;o.textContent=t("pad")+" "+n;s2.appendChild(o);}
+      s2.value=m.code; s2.onchange=()=>{m.code=+s2.value;dirty();}; tdV.appendChild(s2);
+    } else if (m.type===2){
+      const c=document.createElement("input"); c.type="text"; c.readOnly=true; c.className="cap";
+      c.value = m.code ? (USAGE_NAME[m.code]||("0x"+m.code.toString(16))) : (m.mod?"":t("capture"));
+      c.onclick=()=>{capturing={m,c}; c.classList.add("wait"); c.value=t("press");};
+      c.onblur=()=>{ if(capturing&&capturing.c===c){capturing=null;render();} };
+      tdV.appendChild(c); tdV.appendChild(document.createElement("br"));
+      MODS.forEach(([n,b])=>{const l=document.createElement("label");l.className="m";const x=document.createElement("input");x.type="checkbox";x.checked=!!(m.mod&b);
+        x.onchange=()=>{m.mod = x.checked ? (m.mod|b) : (m.mod&~b); dirty();}; l.append(x," "+n); tdV.appendChild(l);});
+    } else if (m.type===3){
+      const s3=document.createElement("select");
+      t("mouse").forEach((n,j)=>{const o=document.createElement("option");o.value=1<<j;o.textContent=n;s3.appendChild(o);});
+      s3.value=m.code; s3.onchange=()=>{m.code=+s3.value;dirty();}; tdV.appendChild(s3);
+    }
+    tr.append(nm,tdT,tdV); rows.appendChild(tr);
+  }
+}
+document.addEventListener("keydown", e=>{
+  if (!capturing) return;
+  e.preventDefault();
+  const {m,c} = capturing;
+  if (MOD_CODES[e.code]) { m.mod |= MOD_CODES[e.code]; m.code = 0; }
+  else if (KEYS[e.code]) { m.code = KEYS[e.code][0]; }
+  else return;
+  capturing = null; c.classList.remove("wait"); dirty(); render();
+});
+function dirty(){ $("saveMsg").textContent = ""; }
+
+$("bCopy").onclick = ()=>{ for(let s=0;s<4;s++) if(s!==cur) for(let k=0;k<4;k++){ const src=map[cur*4+k]; map[s*4+k] = src.type===1 ? {type:1,code:s*4+k+1,mod:0} : {...src}; } dirty(); };
+$("bSave").onclick = async ()=>{
+  try{
+    const reboot = needsFull(map) !== !!(info.flags & 2);
+    await sendCmd(0);
+    $("saveMsg").textContent = reboot ? t("saved_rb") : t("saved");
+    if (!reboot) await readCfg();
+  }catch(e){ $("saveMsg").textContent = t("err") + e.message; }
+};
+let pending = null;
+function ask(txt, fn){ pending=fn; $("confirmTxt").textContent=txt; $("confirmRow").classList.remove("hide"); }
+$("bNo").onclick = ()=>{ pending=null; $("confirmRow").classList.add("hide"); };
+$("bYes").onclick = async ()=>{ const f=pending; pending=null; $("confirmRow").classList.add("hide"); try{ await f(); }catch(e){ $("saveMsg").textContent=t("err")+e.message; } };
+$("bDefaults").onclick = ()=>ask(t("c_defaults"), async()=>{ const rb = !!(info.flags&2); await sendCmd(1); $("saveMsg").textContent = rb?t("saved_rb"):t("done"); if(!rb){await readCfg();render();} });
+$("bForget").onclick = ()=>ask(t("c_forget"), async()=>{ await sendCmd(2); setTimeout(async()=>{await readCfg();render();},300); $("saveMsg").textContent=t("done"); });
+$("bUf2").onclick = ()=>ask(t("c_uf2"), async()=>{ await sendCmd(3); });
+/* theme: same choice as TechRemap */
+try{const th=localStorage.getItem("techremap-theme"); if(th) document.documentElement.dataset.theme=th;}catch(e){}
+function markTheme(){const cur=document.documentElement.dataset.theme||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");
+  document.querySelectorAll("[data-theme-set]").forEach(b=>b.classList.toggle("on",b.dataset.themeSet===cur));}
+document.querySelectorAll("[data-theme-set]").forEach(b=>b.onclick=()=>{document.documentElement.dataset.theme=b.dataset.themeSet;
+  try{localStorage.setItem("techremap-theme",b.dataset.themeSet);}catch(e){} markTheme();});
+markTheme();
+applyLang();
+</script>
+</body>
+</html>

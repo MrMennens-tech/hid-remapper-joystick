@@ -69,6 +69,10 @@ const EN = {
     'Nu:': 'Now:',
     'Midden ingesteld op {v}. Sla op op het bordje.': 'Centre set to {v}. Save to the board.',
 
+    'Heb je een draadloze FreeTap-knop?': 'Have a wireless FreeTap button?',
+    'Stel hem hier in →': 'Set it up here →',
+    'FreeTap instellen': 'Set up FreeTap',
+
     // credits
     'TechRemap is gebouwd op': 'TechRemap is built on',
     'van Jacek Fedoryński (jfedor2). Hij schreef de firmware waar alles op draait; TechRemap voegt een eenvoudigere bediening, lampjes en jacks toe.':

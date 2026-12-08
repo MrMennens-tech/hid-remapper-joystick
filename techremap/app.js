@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=3';
-import * as M from './model.js?v=3';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=3';
-import { t, tKey, setLang, lang } from './i18n.js?v=3';
+import * as Dev from './device.js?v=4';
+import * as M from './model.js?v=4';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=4';
+import { t, tKey, setLang, lang } from './i18n.js?v=4';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen' };

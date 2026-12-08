@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TechRemap — by Mennens.Tech</title>
-    <link rel="stylesheet" href="style.css?v=3">
+    <link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <div class="wrap">
@@ -32,6 +32,7 @@
             <button type="button" class="btn" id="demo" data-t="Probeer zonder bordje"></button>
         </div>
         <p id="nohid" hidden data-t="Deze browser kan niet met het bordje praten. Gebruik Chrome of Edge op een computer."></p>
+        <p class="hint-line"><span data-t="Heb je een draadloze FreeTap-knop?"></span> <a href="freetap/" data-t="Stel hem hier in →"></a></p>
         <details class="fw-welcome"><summary data-t="Nog geen firmware op je bordje? Download hem hier."></summary><div id="fw-welcome"></div></details>
     </div>
 
@@ -123,12 +124,12 @@
 </div>
 <footer class="credits">
     <p><span data-t="TechRemap is gebouwd op"></span> <a href="https://github.com/jfedor2/hid-remapper" target="_blank" rel="noopener">HID Remapper</a> <span data-t="van Jacek Fedoryński (jfedor2). Hij schreef de firmware waar alles op draait; TechRemap voegt een eenvoudigere bediening, lampjes en jacks toe."></span></p>
-    <p><span data-t="Vrijgegeven onder de"></span> <a href="https://github.com/jfedor2/hid-remapper/blob/master/LICENSE" target="_blank" rel="noopener" data-t="MIT-licentie"></a> · <a href="https://www.remapper.org/manual/" target="_blank" rel="noopener" data-t="Handleiding van HID Remapper"></a> · TechRemap by Mennens.Tech</p>
+    <p><span data-t="Vrijgegeven onder de"></span> <a href="https://github.com/jfedor2/hid-remapper/blob/master/LICENSE" target="_blank" rel="noopener" data-t="MIT-licentie"></a> · <a href="https://www.remapper.org/manual/" target="_blank" rel="noopener" data-t="Handleiding van HID Remapper"></a> · <a href="freetap/" data-t="FreeTap instellen"></a> · TechRemap by Mennens.Tech</p>
 </footer>
 <div class="toast" id="toast" hidden></div>
 
 <script type="module">
-    import { init } from './app.js?v=3';
+    import { init } from './app.js?v=4';
     init();
 </script>
 </body>
