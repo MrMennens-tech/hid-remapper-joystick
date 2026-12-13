@@ -2,6 +2,28 @@
 // t('Laag {n}', { n: 2 }) -> "Laag 2" / "Layer 2". A missing entry falls back to the Dutch text.
 
 const EN = {
+    // Bluetooth
+    'Bluetooth': 'Bluetooth',
+    'Bluetooth-apparaten': 'Bluetooth devices',
+    'Deze apparaten zijn aan het bordje gekoppeld. Gekoppelde apparaten maken vanzelf weer verbinding als ze aan gaan.': 'These devices are paired with the board. Paired devices reconnect by themselves when they are switched on.',
+    'Een lijst met apparaten zit alleen in de TechRemap-firmware voor Bluetooth. Koppelen en vergeten werkt wel.': 'The device list is only in the TechRemap firmware for Bluetooth. Pairing and forgetting do work.',
+    'Lijst ophalen…': 'Fetching the list…',
+    'Nog geen apparaten gekoppeld. Klik op “Koppel een nieuw apparaat” en zet je apparaat in koppelmodus.': 'No devices paired yet. Click “Pair a new device” and put your device in pairing mode.',
+    'Verbonden': 'Connected', 'Bezig met verbinden…': 'Connecting…', 'Bezig met koppelen…': 'Pairing…', 'Niet verbonden': 'Not connected',
+    'Apparaat zonder naam': 'Unnamed device',
+    'Zeker weten?': 'Are you sure?', 'Ja, vergeet': 'Yes, forget', 'Nee': 'No', 'Vergeet': 'Forget',
+    'Koppel een nieuw apparaat': 'Pair a new device',
+    'Vergeet alle apparaten': 'Forget all devices', 'Alle apparaten vergeten?': 'Forget all devices?', 'Ja, vergeet alles': 'Yes, forget all',
+    'Koppelen: zet je apparaat in koppelmodus en klik op “Koppel een nieuw apparaat”. Het bordje zoekt dan even naar nieuwe apparaten. De knop op het bordje doet hetzelfde: kort drukken is koppelen, drie seconden vasthouden is alles vergeten.':
+        'Pairing: put your device in pairing mode and click “Pair a new device”. The board then looks for new devices for a while. The button on the board does the same: a short press pairs, holding it for three seconds forgets everything.',
+    'Het bordje zoekt nu naar nieuwe apparaten. Zet je apparaat in koppelmodus.': 'The board is now looking for new devices. Put your device in pairing mode.',
+    '{name} is vergeten.': '{name} has been forgotten.',
+    'Alle apparaten zijn vergeten.': 'All devices have been forgotten.',
+    'Op de Bluetooth-versie knippert het rode lampje bij elke invoer en laat het blauwe lampje zien of je apparaten verbonden zijn. Een kleur per laag komt in een volgende versie.':
+        'On the Bluetooth version the red light blinks on every input and the blue light shows whether your devices are connected. A colour per layer is coming in a later version.',
+    'Schakelaars op de pinnen van de Bluetooth-versie komen in een volgende versie.': 'Switches on the pins of the Bluetooth version are coming in a later version.',
+    'Seeed XIAO nRF52840 (Bluetooth)': 'Seeed XIAO nRF52840 (Bluetooth)',
+    'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.': 'Receives Bluetooth devices. Click the reset button twice quickly; a drive appears (XIAO-SENSE). Drag the file onto it.',
     // firmware download
     'Download': 'Download',
     'USB-poort zelf aansluiten: D+ op GP0, D- op GP1, 5V en GND.': 'Wire the USB port yourself: D+ to GP0, D- to GP1, 5V and GND.',

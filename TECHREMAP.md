@@ -54,3 +54,26 @@ The structs are in `firmware/src/techremap_ext.h`.
   longer available as GPIO.
 - Each GPIO pin can carry a 16-byte UTF-8 name (for example "Input Jack 1").
   The firmware only stores it.
+
+## Bluetooth version (nRF52840)
+
+`firmware-bluetooth/` builds with the same extensions switched on
+(`TECHREMAP_EXT`), implemented in `firmware-bluetooth/src/techremap_ble.cc`.
+Supported board so far: Seeed XIAO nRF52840 (`TECHREMAP_BOARD_ID` 8).
+
+| Command | No. | Payload |
+|---|---|---|
+| `TR_BT_GET_DEVICE` | 69 | `uint32 index`; reply: `tr_bt_device_t` |
+| `TR_BT_FORGET` | 70 | `tr_bt_forget_t` (address type + address) |
+
+- The list holds every paired device plus any device that is connected but
+  not paired yet, with flags for connected / paired / inputs coming in.
+  Asking for index 0 takes a fresh snapshot; `count` says how many follow.
+- After a device's HID service is ready, the firmware reads its GAP Device
+  Name and remembers it per address in the settings store (`trname/...`), so
+  the name also shows while the device is off. Forgetting a device (or
+  clearing all bonds) removes its name.
+- Pairing a new device and forgetting all of them use upstream's
+  `PAIR_NEW_DEVICE` (12) and `CLEAR_BONDS` (13).
+- `TR_GET_INFO` reports no LED and no GPIO pins yet; `TR_SET_LED` and the pin
+  names are accepted but only kept in RAM.

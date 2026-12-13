@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>TechRemap — by Mennens.Tech</title>
-    <link rel="stylesheet" href="style.css?v=4">
+    <link rel="stylesheet" href="style.css?v=5">
 </head>
 <body>
 <div class="wrap">
@@ -42,6 +42,7 @@
             <button type="button" role="tab" data-tab="led" aria-selected="false" data-t="Lampjes"></button>
             <button type="button" role="tab" data-tab="board" aria-selected="false" data-t="Bord inrichten"></button>
             <button type="button" role="tab" data-tab="test" aria-selected="false" data-t="Testen"></button>
+            <button type="button" role="tab" data-tab="bt" aria-selected="false" data-t="Bluetooth" hidden></button>
             <button type="button" role="tab" data-tab="settings" aria-selected="false" data-t="Instellingen"></button>
         </div>
 
@@ -116,6 +117,11 @@
             </div>
         </div>
 
+        <!-- ── Bluetooth (alleen bij de Bluetooth-versie) ────────────── -->
+        <div class="page" id="page-bt" style="margin-top:20px" hidden>
+            <div class="card" id="bt-card"></div>
+        </div>
+
         <!-- ── Instellingen ────────────────────────────────────────────── -->
         <div class="page" id="page-settings" style="margin-top:20px" hidden>
             <div class="card" id="settings-card"></div>
@@ -129,7 +135,7 @@
 <div class="toast" id="toast" hidden></div>
 
 <script type="module">
-    import { init } from './app.js?v=4';
+    import { init } from './app.js?v=5';
     init();
 </script>
 </body>

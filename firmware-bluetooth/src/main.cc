@@ -26,6 +26,7 @@
 #include "our_descriptor.h"
 #include "platform.h"
 #include "remapper.h"
+#include "techremap_ble.h"
 
 LOG_MODULE_REGISTER(remapper, LOG_LEVEL_DBG);
 
@@ -269,6 +270,7 @@ static void clear_bonds_work_fn(struct k_work* work) {
         return;
     }
 
+    techremap_ble_bonds_cleared();
     scan_stop();
     bt_conn_foreach(BT_CONN_TYPE_LE, disconnect_conn, NULL);
     k_work_reschedule(&scan_start_work, K_MSEC(SCAN_DELAY_MS));
@@ -569,6 +571,7 @@ static void hogp_ready_work_fn(struct k_work* work) {
         }
 
         bt_hogp_map_read(item.hogp, hogp_map_read_cb, 0, K_NO_WAIT);
+        techremap_ble_connected(bt_hogp_conn(item.hogp));
     }
 }
 static K_WORK_DEFINE(hogp_ready_work, hogp_ready_work_fn);
@@ -899,6 +902,15 @@ void queue_get_feature_report(uint16_t interface, uint8_t report_id, uint8_t len
 void set_gpio_inout_masks(uint32_t in_mask, uint32_t out_mask) {
 }
 
+bool techremap_ble_hid_ready(struct bt_conn* conn) {
+    return bt_hogp_ready_check(&hogps[bt_conn_index(conn)]);
+}
+
+void techremap_ble_rescan() {
+    scan_stop();
+    k_work_reschedule(&scan_start_work, K_MSEC(SCAN_DELAY_MS));
+}
+
 int main() {
     LOG_INF("HID Remapper Bluetooth");
 
@@ -908,6 +920,7 @@ int main() {
     bt_init();
     CHK(settings_subsys_init());
     CHK(settings_register(&our_settings_handlers));
+    techremap_ble_init();
     settings_load();
     descriptor_init();
     usb_init();

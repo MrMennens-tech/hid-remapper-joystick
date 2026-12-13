@@ -54,6 +54,9 @@ const TR_SET_LED          = 65;
 const TR_GET_LED          = 66;
 const TR_SET_PIN_NAME     = 67;
 const TR_GET_PIN_NAME     = 68;
+const TR_BT_GET_DEVICE    = 69;
+const TR_BT_FORGET        = 70;
+const TR_BT_NAME_LEN      = 18;
 const TR_NO_PIN           = 0xFF;
 const TR_NAME_LEN         = 16;
 
@@ -565,6 +568,57 @@ async function sendExt(ext) {
         await sendFeatureCommand(TR_SET_PIN_NAME,
             [[UINT8, pin]].concat(pinNameBytes(ext.pinNames[pin] || '').map(b => [UINT8, b])));
     }
+}
+
+// ─── Bluetooth (TechRemap firmware for nRF52840) ─────────────────────────────
+// The paired devices: [{ name, address, addrType, addr, connected, paired, ready }].
+// Returns null when the firmware cannot list them, undefined when the board is busy.
+export async function loadBtDevices() {
+    if (!device) return null;
+    if (busy) return undefined;
+    busy = true;
+    try {
+        const decoder = new TextDecoder();
+        const list = [];
+        for (let i = 0; ; i++) {
+            await sendFeatureCommand(TR_BT_GET_DEVICE, [[UINT32, i]]);
+            const f = await readConfigFeature(Array(10 + TR_BT_NAME_LEN).fill(UINT8));
+            const count = f[1];
+            if (i >= count || f[0] !== i) break;
+            const addr = f.slice(4, 10);
+            const nameBytes = f.slice(10);
+            const end = nameBytes.indexOf(0);
+            list.push({
+                name: decoder.decode(new Uint8Array(end < 0 ? nameBytes : nameBytes.slice(0, end))),
+                address: addr.slice().reverse().map(b => b.toString(16).padStart(2, '0')).join(':').toUpperCase(),
+                addrType: f[3], addr,
+                connected: !!(f[2] & 1), paired: !!(f[2] & 2), ready: !!(f[2] & 4),
+            });
+            if (i + 1 >= count) break;
+        }
+        return list;
+    } catch (_) {
+        return null;
+    } finally {
+        busy = false;
+    }
+}
+
+export async function forgetBtDevice(d) {
+    if (!device || busy) throw new Error('Device is busy.');
+    await sendFeatureCommand(TR_BT_FORGET, [[UINT8, d.addrType], ...d.addr.map(b => [UINT8, b])]);
+}
+
+// Also what a short press on the board's button does.
+export async function pairNewBtDevice() {
+    if (!device || busy) throw new Error('Device is busy.');
+    await sendFeatureCommand(PAIR_NEW_DEVICE);
+}
+
+// Also what holding the board's button for three seconds does.
+export async function forgetAllBtDevices() {
+    if (!device || busy) throw new Error('Device is busy.');
+    await sendFeatureCommand(CLEAR_BONDS);
 }
 
 // ─── Get Device Usages ────────────────────────────────────────────────────────

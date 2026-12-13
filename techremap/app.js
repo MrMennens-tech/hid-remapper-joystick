@@ -1,12 +1,13 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=4';
-import * as M from './model.js?v=4';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=4';
-import { t, tKey, setLang, lang } from './i18n.js?v=4';
+import * as Dev from './device.js?v=5';
+import * as M from './model.js?v=5';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=5';
+import { t, tKey, setLang, lang } from './i18n.js?v=5';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
-const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen' };
+const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840' };
+const isBtBoard = () => !!(S.ext && S.ext.board >= 8);
 // boards with two chips: the second (B side) gets its firmware from the first
 const DUAL_BOARDS = [3, 4];
 const $ = id => document.getElementById(id);
@@ -14,6 +15,9 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 
 const S = {
     cfg: null, ext: null, connected: false, demo: false, dirty: false, deviceName: '',
+    bt: false,           // the Bluetooth version of the firmware
+    btDevices: null,     // its paired devices, null if the firmware cannot list them
+    btForget: null,      // address waiting for "Zeker weten?" ('*' = all)
     tab: 'remap', shown: -1, selected: null,
     listen: null,        // { id, layer }: waiting for a press for this control
     listenSwitch: null,  // { type, from, to }: waiting for a press for a layer switch
@@ -318,6 +322,7 @@ function applyLayerColors() {
 function renderLed() {
     const card = $('led-card');
     if (!S.ext) { card.innerHTML = needsExt('Lampjes'); return; }
+    if (isBtBoard()) { card.innerHTML = `<h3>${esc(t('Lampjes'))}</h3><p class="sub">${esc(t('Op de Bluetooth-versie knippert het rode lampje bij elke invoer en laat het blauwe lampje zien of je apparaten verbonden zijn. Een kleur per laag komt in een volgende versie.'))}</p>`; return; }
     const led = S.ext.led;
     card.innerHTML = `<h3>${esc(t('Lampjes'))}</h3><p class="sub">${esc(t('De lamp op het bordje toont in welke laag je zit. Wijzigingen zie je meteen; ze blijven pas bewaard na “Opslaan op bordje”.'))}</p>` +
         led.colors.map((c, i) => `<div class="field"><label for="col${i}">${esc(t('Kleur laag {n}', { n: i + 1 }))}</label><input type="color" id="col${i}" data-color="${i}" value="${c}"></div>`).join('') +
@@ -330,6 +335,7 @@ function stripCurrent() {
 function renderBoard() {
     const card = $('board-card'), strip = $('strip-card');
     if (!S.ext) { card.innerHTML = needsExt('Bord inrichten'); strip.hidden = true; return; }
+    if (isBtBoard()) { card.innerHTML = `<h3>${esc(t('Jacks en pinnen'))}</h3><p class="sub">${esc(t('Schakelaars op de pinnen van de Bluetooth-versie komen in een volgende versie.'))}</p>`; strip.hidden = true; return; }
     strip.hidden = false;
     const e = S.ext, led = e.led;
     const T = x => esc(t(x));
@@ -360,6 +366,7 @@ const FIRMWARE = [
     { file: 'firmware/techremap_board_v1_v2_v5_v6.uf2', name: 'HID Remapper-bord v1, v2, v5 en v6', note: 'Bord met twee chips. Na het flashen: Instellingen → “Flash de tweede chip”.' },
     { file: 'firmware/techremap_board_v7.uf2', name: 'HID Remapper-bord v7', note: 'Bord met twee chips. Na het flashen: Instellingen → “Flash de tweede chip”.' },
     { file: 'firmware/techremap_board_v8.uf2', name: 'HID Remapper-bord v8', note: 'Bord met één jack voor analoge invoer.' },
+    { file: 'firmware/techremap_ble_xiao_nrf52840.uf2', name: 'Seeed XIAO nRF52840 (Bluetooth)', note: 'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.' },
     { file: 'firmware/techremap_board_v8_3adc.uf2', name: 'HID Remapper-bord v8, 3 analoge ingangen', note: 'Aangepaste v8 met GPIO26, 27 en 28 als analoog en een NeoPixel (standaard op GP16, te wijzigen onder Bord inrichten).' },
 ];
 function firmwareHTML() {
@@ -398,6 +405,61 @@ function renderSettings() {
             ${firmwareHTML()}</details>`;
 }
 
+// ── Bluetooth: paired devices ───────────────────────────────────────────────
+function renderBt() {
+    const T = x => esc(t(x));
+    const list = S.btDevices;
+    let rows;
+    if (!S.ext && !S.demo) rows = `<p class="sub">${T('Een lijst met apparaten zit alleen in de TechRemap-firmware voor Bluetooth. Koppelen en vergeten werkt wel.')}</p>`;
+    else if (list === null) rows = `<p class="sub">${T('Lijst ophalen…')}</p>`;
+    else if (!list.length) rows = `<p class="sub">${T('Nog geen apparaten gekoppeld. Klik op “Koppel een nieuw apparaat” en zet je apparaat in koppelmodus.')}</p>`;
+    else rows = `<div class="bt-list">` + list.map(d => {
+        const state = d.ready ? 'on' : d.connected ? 'busy' : 'off';
+        const text = d.ready ? 'Verbonden' : d.connected ? (d.paired ? 'Bezig met verbinden…' : 'Bezig met koppelen…') : 'Niet verbonden';
+        const ask = S.btForget === d.address;
+        return `<div class="bt-dev ${state}"><span class="lamp" aria-hidden="true"></span>
+            <div class="bt-name"><b>${esc(d.name || t('Apparaat zonder naam'))}</b><span>${T(text)} · <span class="addr">${esc(d.address)}</span></span></div>
+            ${d.paired || d.connected ? (ask
+                ? `<span class="bt-ask">${T('Zeker weten?')} <button type="button" class="btn danger" data-bt-forget="${esc(d.address)}">${T('Ja, vergeet')}</button> <button type="button" class="btn" data-bt-cancel>${T('Nee')}</button></span>`
+                : `<button type="button" class="xbtn" data-bt-ask="${esc(d.address)}">${T('Vergeet')}</button>`) : ''}</div>`;
+    }).join('') + `</div>`;
+    const askAll = S.btForget === '*';
+    $('bt-card').innerHTML = `<h3>${T('Bluetooth-apparaten')}</h3>
+        <p class="sub">${T('Deze apparaten zijn aan het bordje gekoppeld. Gekoppelde apparaten maken vanzelf weer verbinding als ze aan gaan.')}</p>
+        ${rows}
+        <div class="bt-actions"><button type="button" class="btn primary" id="bt-pair">${T('Koppel een nieuw apparaat')}</button>
+        ${askAll ? `<span class="bt-ask">${T('Alle apparaten vergeten?')} <button type="button" class="btn danger" id="bt-forget-all">${T('Ja, vergeet alles')}</button> <button type="button" class="btn" data-bt-cancel>${T('Nee')}</button></span>`
+            : `<button type="button" class="btn" id="bt-ask-all">${T('Vergeet alle apparaten')}</button>`}</div>
+        <p class="hint">${T('Koppelen: zet je apparaat in koppelmodus en klik op “Koppel een nieuw apparaat”. Het bordje zoekt dan even naar nieuwe apparaten. De knop op het bordje doet hetzelfde: kort drukken is koppelen, drie seconden vasthouden is alles vergeten.')}</p>`;
+}
+
+// While the Bluetooth tab is open, ask the board for its list every two seconds.
+let btTimer = 0, btLoading = false;
+function syncBtPoll() {
+    const want = S.connected && S.bt && !!S.ext && S.tab === 'bt' && document.visibilityState === 'visible';
+    if (want && !btTimer) { refreshBt(); btTimer = setInterval(refreshBt, 2000); }
+    if (!want && btTimer) { clearInterval(btTimer); btTimer = 0; }
+}
+async function refreshBt() {
+    if (btLoading) return;
+    btLoading = true;
+    try {
+        const list = await Dev.loadBtDevices();
+        if (list === undefined) return;   // board busy, try again next time
+        const was = JSON.stringify(S.btDevices);
+        S.btDevices = list || [];
+        if (S.tab === 'bt' && JSON.stringify(S.btDevices) !== was) renderBt();
+    } finally { btLoading = false; }
+}
+function btAction(promise, ok) {
+    S.btForget = null;
+    promise.then(() => { if (ok) toast(ok); setTimeout(refreshBt, 500); }).catch(e => toast(String(e.message || e), true));
+}
+const DEMO_BT = [
+    { name: 'Xbox Adaptive Joystick', address: 'C4:6A:12:9B:30:01', connected: true, paired: true, ready: true },
+    { name: 'BT-knop', address: 'E8:11:42:07:AA:5C', connected: false, paired: true, ready: false },
+];
+
 function render() {
     const has = !!S.cfg;
     document.querySelectorAll('[data-t]').forEach(el => { el.textContent = t(el.dataset.t); });
@@ -415,7 +477,9 @@ function render() {
     if (!has) return;
     applyLayerColors();
     document.querySelectorAll('#tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === S.tab)));
-    for (const t of ['remap', 'led', 'board', 'test', 'settings']) $('page-' + t).hidden = t !== S.tab;
+    document.querySelector('#tabs [data-tab="bt"]').hidden = !S.bt;
+    if (S.tab === 'bt' && !S.bt) S.tab = 'remap';
+    for (const t of ['remap', 'led', 'board', 'test', 'bt', 'settings']) $('page-' + t).hidden = t !== S.tab;
     $('sim').hidden = !S.demo;
     if (S.demo) renderSim();
     if (S.tab === 'remap') renderRemap();
@@ -423,7 +487,9 @@ function render() {
     if (S.tab === 'board') renderBoard();
     if (S.tab === 'settings') renderSettings();
     if (S.tab === 'test') renderTest();
+    if (S.tab === 'bt') renderBt();
     syncMonitor();
+    syncBtPoll();
 }
 
 let toastTimer = 0;
@@ -443,6 +509,8 @@ async function connect() {
         M.setStickPairs(S.ext ? ANALOG_PAIRS[S.ext.board] || [] : [], S.ext && S.ext.board === 7 ? { x: -100, y: 100 } : null);
         S.connected = true; S.demo = false; S.dirty = false;
         S.deviceName = info.name || 'HID Remapper';
+        S.bt = !!info.isBluetoothVariant || isBtBoard();
+        S.btDevices = null; S.btForget = null;
         S.selected = null; S.listen = S.pending = S.last = S.listenSwitch = null;
         S.monitorOn = false;
         render();
@@ -524,6 +592,9 @@ function startDemo() {
         pinNames: { 2: 'Input Jack 1', 3: 'Input Jack 2', 4: 'Input Jack 3' },
     };
     S.demo = true; S.connected = false; S.dirty = false;
+    // "#bt" in the address shows the demo as the Bluetooth version
+    S.bt = location.hash === '#bt';
+    S.btDevices = S.bt ? DEMO_BT.map(d => ({ ...d })) : null; S.btForget = null;
     const sims = [['0xfff40002', 0], ['0xfff40003', 0], ['0xfff40004', 0], ['0x00090001', 0], ['0xfff90003', 0], ['0x00010030', 1], ['0x00010032', 1]];
     S.sims = sims;
     sims.filter(s => s[1]).forEach(([u]) => onInput(u, 128));
@@ -594,6 +665,22 @@ function onClick(e) {
     }
     else if (q('#keep')) { S.offerWipe = false; }
     else if (q('#test-clear')) { S.values.clear(); }
+    else if (q('#bt-pair')) {
+        if (S.demo) { toast(t('Het bordje zoekt nu naar nieuwe apparaten. Zet je apparaat in koppelmodus.')); return; }
+        btAction(Dev.pairNewBtDevice(), t('Het bordje zoekt nu naar nieuwe apparaten. Zet je apparaat in koppelmodus.'));
+    }
+    else if ((el = q('[data-bt-ask]'))) { S.btForget = el.dataset.btAsk; }
+    else if (q('#bt-ask-all')) { S.btForget = '*'; }
+    else if (q('[data-bt-cancel]')) { S.btForget = null; }
+    else if ((el = q('[data-bt-forget]'))) {
+        const d = (S.btDevices || []).find(x => x.address === el.dataset.btForget);
+        if (S.demo) { S.btDevices = S.btDevices.filter(x => x !== d); S.btForget = null; }
+        else if (d) btAction(Dev.forgetBtDevice(d), t('{name} is vergeten.', { name: d.name || d.address }));
+    }
+    else if (q('#bt-forget-all')) {
+        if (S.demo) { S.btDevices = []; S.btForget = null; }
+        else btAction(Dev.forgetAllBtDevices(), t('Alle apparaten zijn vergeten.'));
+    }
     else if (q('#flash-b')) {
         Dev.flashBSide().then(() => toast(t('De tweede chip wordt nu bijgewerkt. Wacht ongeveer tien seconden voordat je verder gaat.')))
             .catch(e => toast(String(e.message || e), true));
@@ -719,11 +806,12 @@ export function init() {
     document.addEventListener('keydown', e => {
         if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.pad-hit')) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
     });
-    document.addEventListener('visibilitychange', syncMonitor);
+    document.addEventListener('visibilitychange', () => { syncMonitor(); syncBtPoll(); });
     window.addEventListener('pagehide', () => { if (S.monitorOn) Dev.disableMonitor().catch(() => {}); });
     window.addEventListener('beforeunload', e => { if (S.dirty && S.connected) { e.preventDefault(); e.returnValue = ''; } });
     Dev.onHIDDisconnect(() => {
         S.connected = false; S.cfg = null; S.ext = null; S.dirty = false; S.monitorOn = false; S.values.clear();
+        S.bt = false; S.btDevices = null;
         if (S.flashing) {
             // the board went into update mode on purpose: show the downloads straight away
             S.flashing = false;

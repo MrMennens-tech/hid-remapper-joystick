@@ -1,0 +1,371 @@
+// TechRemap config commands for the Bluetooth firmware: the board info, the
+// list of paired devices (with the names they report) and forgetting one.
+// LED and pin-name settings are accepted and kept in RAM so the app works
+// as usual; this build does not drive an LED strip or read GPIO pins yet.
+
+#include "techremap_ble.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include <zephyr/bluetooth/bluetooth.h>
+#include <zephyr/bluetooth/gatt.h>
+#include <zephyr/bluetooth/uuid.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/settings/settings.h>
+
+#include "techremap_ext.h"
+
+LOG_MODULE_REGISTER(techremap, LOG_LEVEL_INF);
+
+#ifndef TECHREMAP_BOARD_ID
+#define TECHREMAP_BOARD_ID TECHREMAP_BOARD_UNKNOWN
+#endif
+
+// ── device names, remembered per address in the settings store ──────────────
+
+struct name_entry_t {
+    bool used;
+    bool dirty;
+    bt_addr_le_t addr;
+    char name[TECHREMAP_BT_NAME_LEN];
+};
+
+static name_entry_t names[CONFIG_BT_MAX_PAIRED];
+static K_MUTEX_DEFINE(names_mutex);
+
+// "trname/<type><6 address bytes>" in hex, e.g. "trname/01c3a2..."
+static void addr_key(const bt_addr_le_t* addr, char* out, size_t len) {
+    snprintf(out, len, "trname/%02x%02x%02x%02x%02x%02x%02x", addr->type,
+        addr->a.val[5], addr->a.val[4], addr->a.val[3], addr->a.val[2], addr->a.val[1], addr->a.val[0]);
+}
+
+static bool parse_key(const char* key, bt_addr_le_t* addr) {
+    unsigned int b[7];
+    if ((strlen(key) != 14) ||
+        (sscanf(key, "%2x%2x%2x%2x%2x%2x%2x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5], &b[6]) != 7)) {
+        return false;
+    }
+    addr->type = b[0];
+    for (int i = 0; i < 6; i++) {
+        addr->a.val[5 - i] = b[1 + i];
+    }
+    return true;
+}
+
+// Caller holds names_mutex.
+static name_entry_t* find_name(const bt_addr_le_t* addr, bool create) {
+    for (auto& e : names) {
+        if (e.used && bt_addr_le_eq(&e.addr, addr)) {
+            return &e;
+        }
+    }
+    if (!create) {
+        return NULL;
+    }
+    for (auto& e : names) {
+        if (!e.used) {
+            memset(&e, 0, sizeof(e));
+            e.used = true;
+            bt_addr_le_copy(&e.addr, addr);
+            return &e;
+        }
+    }
+    return NULL;  // full; the name just isn't remembered
+}
+
+static int names_settings_set(const char* key, size_t len, settings_read_cb read_cb, void* cb_arg) {
+    bt_addr_le_t addr;
+    if (!parse_key(key, &addr)) {
+        return -EINVAL;
+    }
+    char buf[TECHREMAP_BT_NAME_LEN] = {};
+    int n = read_cb(cb_arg, buf, MIN(len, sizeof(buf)));
+    if (n < 0) {
+        return n;
+    }
+    k_mutex_lock(&names_mutex, K_FOREVER);
+    name_entry_t* e = find_name(&addr, true);
+    if (e != NULL) {
+        memcpy(e->name, buf, sizeof(e->name));
+    }
+    k_mutex_unlock(&names_mutex);
+    return 0;
+}
+
+static struct settings_handler names_settings = {
+    .name = "trname",
+    .h_set = names_settings_set,
+};
+
+// Writing flash from the Bluetooth thread is a bad idea; do it from the work queue.
+static void save_names_work_fn(struct k_work* work) {
+    char key[32];
+    k_mutex_lock(&names_mutex, K_FOREVER);
+    for (auto& e : names) {
+        if (e.used && e.dirty) {
+            e.dirty = false;
+            addr_key(&e.addr, key, sizeof(key));
+            settings_save_one(key, e.name, sizeof(e.name));
+        }
+    }
+    k_mutex_unlock(&names_mutex);
+}
+static K_WORK_DEFINE(save_names_work, save_names_work_fn);
+
+static void forget_name(const bt_addr_le_t* addr) {
+    char key[32];
+    k_mutex_lock(&names_mutex, K_FOREVER);
+    name_entry_t* e = find_name(addr, false);
+    if (e != NULL) {
+        e->used = false;
+    }
+    k_mutex_unlock(&names_mutex);
+    addr_key(addr, key, sizeof(key));
+    settings_delete(key);
+}
+
+// ── reading the GAP Device Name characteristic after connecting ─────────────
+
+struct name_read_t {
+    struct bt_gatt_read_params params;
+    struct bt_uuid_16 uuid;
+    bt_addr_le_t addr;
+    char buf[TECHREMAP_BT_NAME_LEN];
+    uint8_t len;
+};
+static name_read_t name_reads[CONFIG_BT_MAX_CONN];
+
+static uint8_t name_read_cb(struct bt_conn* conn, uint8_t err, struct bt_gatt_read_params* params, const void* data, uint16_t length) {
+    name_read_t* r = CONTAINER_OF(params, name_read_t, params);
+    if (err) {
+        LOG_INF("device name read failed (%u)", err);
+        return BT_GATT_ITER_STOP;
+    }
+    if (data != NULL) {
+        uint16_t n = MIN(length, (uint16_t) (sizeof(r->buf) - r->len));
+        memcpy(r->buf + r->len, data, n);
+        r->len += n;
+        return BT_GATT_ITER_CONTINUE;
+    }
+    // done
+    if (r->len == 0) {
+        return BT_GATT_ITER_STOP;
+    }
+    // don't cut a UTF-8 character in half
+    uint8_t len = r->len;
+    if ((len == sizeof(r->buf)) && (r->buf[len - 1] & 0x80)) {
+        while ((len > 0) && ((r->buf[len - 1] & 0xC0) == 0x80)) {
+            len--;
+        }
+        if (len > 0) {
+            len--;
+        }
+    }
+    k_mutex_lock(&names_mutex, K_FOREVER);
+    name_entry_t* e = find_name(&r->addr, true);
+    if ((e != NULL) && ((memcmp(e->name, r->buf, len) != 0) || ((len < sizeof(e->name)) && (e->name[len] != 0)))) {
+        memset(e->name, 0, sizeof(e->name));
+        memcpy(e->name, r->buf, len);
+        e->dirty = true;
+        k_work_submit(&save_names_work);
+    }
+    k_mutex_unlock(&names_mutex);
+    return BT_GATT_ITER_STOP;
+}
+
+void techremap_ble_connected(struct bt_conn* conn) {
+    name_read_t* r = &name_reads[bt_conn_index(conn)];
+    memset(r, 0, sizeof(*r));
+    bt_addr_le_copy(&r->addr, bt_conn_get_dst(conn));
+    r->uuid = (struct bt_uuid_16) BT_UUID_INIT_16(BT_UUID_GAP_DEVICE_NAME_VAL);
+    r->params.func = name_read_cb;
+    r->params.handle_count = 0;
+    r->params.by_uuid.start_handle = BT_ATT_FIRST_ATTRIBUTE_HANDLE;
+    r->params.by_uuid.end_handle = BT_ATT_LAST_ATTRIBUTE_HANDLE;
+    r->params.by_uuid.uuid = &r->uuid.uuid;
+    int err = bt_gatt_read(conn, &r->params);
+    if (err) {
+        LOG_INF("bt_gatt_read returned %d", err);
+    }
+}
+
+void techremap_ble_bonds_cleared() {
+    char key[32];
+    k_mutex_lock(&names_mutex, K_FOREVER);
+    for (auto& e : names) {
+        if (e.used) {
+            e.used = false;
+            addr_key(&e.addr, key, sizeof(key));
+            settings_delete(key);
+        }
+    }
+    k_mutex_unlock(&names_mutex);
+}
+
+void techremap_ble_init() {
+    settings_register(&names_settings);
+}
+
+// ── the device list ─────────────────────────────────────────────────────────
+
+struct list_entry_t {
+    bt_addr_le_t addr;
+    uint8_t flags;
+};
+
+static list_entry_t list[CONFIG_BT_MAX_PAIRED + CONFIG_BT_MAX_CONN];
+static uint8_t list_count = 0;
+static uint8_t requested_index = 0;
+
+static list_entry_t* list_find(const bt_addr_le_t* addr) {
+    for (int i = 0; i < list_count; i++) {
+        if (bt_addr_le_eq(&list[i].addr, addr)) {
+            return &list[i];
+        }
+    }
+    return NULL;
+}
+
+static void list_bond_cb(const struct bt_bond_info* info, void* user_data) {
+    if (list_count < ARRAY_SIZE(list)) {
+        bt_addr_le_copy(&list[list_count].addr, &info->addr);
+        list[list_count].flags = TECHREMAP_BT_PAIRED;
+        list_count++;
+    }
+}
+
+static void list_conn_cb(struct bt_conn* conn, void* user_data) {
+    struct bt_conn_info info;
+    if (bt_conn_get_info(conn, &info) || (info.state != BT_CONN_STATE_CONNECTED)) {
+        return;
+    }
+    const bt_addr_le_t* addr = bt_conn_get_dst(conn);
+    list_entry_t* e = list_find(addr);
+    if ((e == NULL) && (list_count < ARRAY_SIZE(list))) {
+        e = &list[list_count++];
+        bt_addr_le_copy(&e->addr, addr);
+        e->flags = 0;
+    }
+    if (e != NULL) {
+        e->flags |= TECHREMAP_BT_CONNECTED;
+        if (techremap_ble_hid_ready(conn)) {
+            e->flags |= TECHREMAP_BT_READY;
+        }
+    }
+}
+
+static void build_list() {
+    list_count = 0;
+    bt_foreach_bond(BT_ID_DEFAULT, list_bond_cb, NULL);
+    bt_conn_foreach(BT_CONN_TYPE_LE, list_conn_cb, NULL);
+}
+
+static void fill_device(uint8_t index, tr_bt_device_t* out) {
+    memset(out, 0, sizeof(*out));
+    out->index = index;
+    out->count = list_count;
+    if (index >= list_count) {
+        return;
+    }
+    const list_entry_t* e = &list[index];
+    out->flags = e->flags;
+    out->addr_type = e->addr.type;
+    memcpy(out->addr, e->addr.a.val, 6);
+    k_mutex_lock(&names_mutex, K_FOREVER);
+    const name_entry_t* n = find_name(&e->addr, false);
+    if (n != NULL) {
+        memcpy(out->name, n->name, sizeof(out->name));
+    }
+    k_mutex_unlock(&names_mutex);
+}
+
+// ── LED and pin names: kept so the app can read back what it wrote ──────────
+
+static tr_led_t led = {
+    .brightness = 64,
+    .strip_pin = TECHREMAP_NO_PIN,
+    .strip_count = 0,
+    .strip_order = 0,
+    .layer_colors = { 0x000000FF, 0x0000FF00, 0x00FF0000, 0x00FFFF00 },
+};
+static char pin_names[TECHREMAP_NPINS][TECHREMAP_PIN_NAME_LEN] = {};
+static uint8_t requested_pin = 0;
+
+// ── config command hooks (called from config.cc) ────────────────────────────
+
+bool techremap_ext_handle_set(const set_feature_t* request) {
+    switch (request->command) {
+        case ConfigCommand::TR_GET_INFO:
+        case ConfigCommand::TR_GET_LED:
+            return true;
+        case ConfigCommand::TR_SET_LED:
+            memcpy(&led, request->data, sizeof(led));
+            return true;
+        case ConfigCommand::TR_SET_PIN_NAME: {
+            const tr_pin_name_t* in = (const tr_pin_name_t*) request->data;
+            if (in->pin < TECHREMAP_NPINS) {
+                memcpy(pin_names[in->pin], in->name, TECHREMAP_PIN_NAME_LEN);
+            }
+            return true;
+        }
+        case ConfigCommand::TR_GET_PIN_NAME:
+            requested_pin = ((const get_indexed_t*) request->data)->requested_index;
+            return true;
+        case ConfigCommand::TR_BT_GET_DEVICE:
+            requested_index = ((const get_indexed_t*) request->data)->requested_index;
+            if (requested_index == 0) {
+                build_list();  // a fresh snapshot each time the app starts reading the list
+            }
+            return true;
+        case ConfigCommand::TR_BT_FORGET: {
+            const tr_bt_forget_t* in = (const tr_bt_forget_t*) request->data;
+            bt_addr_le_t addr;
+            addr.type = in->addr_type;
+            memcpy(addr.a.val, in->addr, 6);
+            bt_unpair(BT_ID_DEFAULT, &addr);  // also disconnects it
+            forget_name(&addr);
+            techremap_ble_rescan();
+            return true;
+        }
+        default:
+            return false;
+    }
+}
+
+bool techremap_ext_handle_get(ConfigCommand command, uint8_t* reply) {
+    switch (command) {
+        case ConfigCommand::TR_GET_INFO: {
+            tr_info_t* info = (tr_info_t*) reply;
+            info->ext_version = TECHREMAP_EXT_VERSION;
+            info->board = TECHREMAP_BOARD_ID;
+            info->nlayers = 4;
+            info->onboard_led_pin = TECHREMAP_NO_PIN;
+            info->board_pins_mask = 0;
+            info->usable_pins_mask = 0;
+            info->max_strip_leds = 0;
+            info->pin_name_len = TECHREMAP_PIN_NAME_LEN;
+            info->active_strip_pin = TECHREMAP_NO_PIN;
+            return true;
+        }
+        case ConfigCommand::TR_GET_LED:
+            memcpy(reply, &led, sizeof(led));
+            return true;
+        case ConfigCommand::TR_GET_PIN_NAME: {
+            tr_pin_name_t* out = (tr_pin_name_t*) reply;
+            out->pin = requested_pin;
+            if (requested_pin < TECHREMAP_NPINS) {
+                memcpy(out->name, pin_names[requested_pin], TECHREMAP_PIN_NAME_LEN);
+            }
+            return true;
+        }
+        case ConfigCommand::TR_BT_GET_DEVICE:
+            fill_device(requested_index, (tr_bt_device_t*) reply);
+            return true;
+        case ConfigCommand::TR_BT_FORGET:
+            return true;
+        default:
+            return false;
+    }
+}

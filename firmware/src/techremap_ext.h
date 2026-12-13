@@ -22,6 +22,10 @@
 #define TECHREMAP_BOARD_UNKNOWN 0
 #define TECHREMAP_BOARD_RP2040_ZERO 1
 #define TECHREMAP_BOARD_RP2350_USB_A 2
+// 3-7 are the HID Remapper boards (see src/boards); 8 and up are Bluetooth boards
+#define TECHREMAP_BOARD_XIAO_NRF52840 8
+#define TECHREMAP_BOARD_MDK_DONGLE 9
+#define TECHREMAP_BOARD_PRO_MICRO_NRF52840 10
 
 // Reply to TR_GET_INFO: what this board can do.
 struct __attribute__((packed)) tr_info_t {
@@ -49,6 +53,28 @@ struct __attribute__((packed)) tr_led_t {
 struct __attribute__((packed)) tr_pin_name_t {
     uint8_t pin;
     char name[TECHREMAP_PIN_NAME_LEN];  // UTF-8, zero padded, not necessarily terminated
+};
+
+// Bluetooth build: TR_BT_GET_DEVICE takes a uint32 index and replies with this.
+// The list holds the paired devices, plus any device that is connected but not
+// paired (yet). Ask for index 0 first; count says how many there are.
+#define TECHREMAP_BT_NAME_LEN 18
+#define TECHREMAP_BT_CONNECTED 0x01  // a Bluetooth connection is up
+#define TECHREMAP_BT_PAIRED 0x02     // remembered; reconnects by itself
+#define TECHREMAP_BT_READY 0x04      // its inputs are coming in
+struct __attribute__((packed)) tr_bt_device_t {
+    uint8_t index;
+    uint8_t count;
+    uint8_t flags;
+    uint8_t addr_type;
+    uint8_t addr[6];                     // least significant byte first, as Zephyr keeps it
+    char name[TECHREMAP_BT_NAME_LEN];    // UTF-8, zero padded; empty until it was read once
+};
+
+// Bluetooth build: TR_BT_FORGET unpairs (and disconnects) one device.
+struct __attribute__((packed)) tr_bt_forget_t {
+    uint8_t addr_type;
+    uint8_t addr[6];
 };
 
 // Read the stored settings. Must run before the GPIO pins are set up,

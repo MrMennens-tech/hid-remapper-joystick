@@ -296,3 +296,19 @@ a.btn { text-decoration: none; display: inline-block; }
 
 .hint-line a { color: var(--accent); font-weight: 600; text-decoration: none; }
 .hint-line a:hover { color: var(--accent-hi); text-decoration: underline; }
+
+/* Bluetooth tab */
+.bt-list { display: flex; flex-direction: column; gap: 8px; margin: 14px 0; }
+.bt-dev { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; }
+.bt-dev .lamp { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--border-hi); }
+.bt-dev.on .lamp { background: var(--l2); box-shadow: 0 0 0 4px color-mix(in srgb, var(--l2) 22%, transparent); }
+.bt-dev.busy .lamp { background: var(--warning); animation: bt-pulse 1.2s ease-in-out infinite; }
+@keyframes bt-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .bt-dev.busy .lamp { animation: none; } }
+.bt-name { display: flex; flex-direction: column; min-width: 0; flex: 1 1 180px; }
+.bt-name b { overflow-wrap: anywhere; }
+.bt-name > span { font-size: 13px; color: var(--text-2); }
+.bt-name .addr { font-family: ui-monospace, monospace; font-size: 12px; }
+.bt-ask { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; font-size: 14px; }
+.bt-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 14px 0 6px; }
+.btn.danger { background: var(--l3); border-color: var(--l3); color: #fff; }
