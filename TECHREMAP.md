@@ -59,7 +59,12 @@ The structs are in `firmware/src/techremap_ext.h`.
 
 `firmware-bluetooth/` builds with the same extensions switched on
 (`TECHREMAP_EXT`), implemented in `firmware-bluetooth/src/techremap_ble.cc`.
-Supported board so far: Seeed XIAO nRF52840 (`TECHREMAP_BOARD_ID` 8).
+Boards:
+
+| Board | `west build -b` | ID | GPIO numbers (as printed) | Notes |
+|---|---|---|---|---|
+| Seeed XIAO nRF52840 | `seeed_xiao_nrf52840` | 8 | D1-D5, D8-D10 | D0 = pairing button, D6/D7 = serial console; I2C and SPI are disabled so D4/D5/D8-D10 are free |
+| makerdiary nRF52840 MDK USB Dongle | `techremap_mdk_dongle` | 9 | P0.2-P0.10, P0.19-P0.21 | UF2 bootloader 0.7.1 without SoftDevice: app at 0x1000; the button is RESET, so pair from the app; no serial console |
 
 | Command | No. | Payload |
 |---|---|---|
@@ -86,4 +91,8 @@ Supported board so far: Seeed XIAO nRF52840 (`TECHREMAP_BOARD_ID` 8).
   off on boards with these aliases. No LED strip yet.
 - `TR_SET_LED` applies at once; the LED settings and pin names are stored in
   the settings store (`trext/led`, `trext/pins`) when the config is saved.
-- `TR_GET_INFO` reports no GPIO pins yet.
+- GPIO: the pin number in the config (usage `0xFFF4000N`) is the number
+  printed on the board; `techremap_ble.cc` maps it to the real port/pin.
+  Inputs have a pull-up and are active low (switch between pin and GND),
+  debounced with the config's debounce time; outputs follow
+  `gpio_output_mode` like on the RP2040.

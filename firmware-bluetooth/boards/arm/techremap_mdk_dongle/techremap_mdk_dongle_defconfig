@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+
+CONFIG_SOC_SERIES_NRF52X=y
+CONFIG_SOC_NRF52840_QIAA=y
+CONFIG_BOARD_TECHREMAP_MDK_DONGLE=y
+
+CONFIG_ARM_MPU=y
+CONFIG_HW_STACK_PROTECTION=y
+CONFIG_GPIO=y
+CONFIG_PINCTRL=y
+CONFIG_PWM=y
+
+# the button is the reset button (the UF2 bootloader: press twice for the drive)
+CONFIG_GPIO_AS_PINRESET=y
+# P0.09 and P0.10 are edge pads, usable as GPIO
+CONFIG_NFCT_PINS_AS_GPIOS=y
+
+# no serial console: its pins (P0.06, P0.07) are edge pads we offer as GPIO
+CONFIG_SERIAL=n
+CONFIG_CONSOLE=n
+CONFIG_UART_CONSOLE=n

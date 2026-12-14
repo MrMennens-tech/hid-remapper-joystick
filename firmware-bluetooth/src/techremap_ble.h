@@ -16,7 +16,11 @@ void techremap_ble_bonds_cleared();
 void techremap_ble_advertised(const bt_addr_le_t* addr, const struct net_buf_simple* ad);  // while pairing
 void techremap_ble_start();                           // after settings_load(): starts the LED
 void techremap_ble_persist();                         // when the config is saved
-bool techremap_ble_rgb_led();                         // true: the LED pins belong to us, not to main.cc
+bool techremap_ble_rgb_led();
+// GPIO switches and outputs (where the board offers pins)
+void techremap_ble_gpio_masks(uint32_t in_mask, uint32_t out_mask);
+void techremap_ble_gpio_read();                       // every tick, before process_mapping()
+void techremap_ble_gpio_write();                      // every tick, after process_mapping()                         // true: the LED pins belong to us, not to main.cc
 
 // Provided by main.cc.
 bool techremap_ble_hid_ready(struct bt_conn* conn);

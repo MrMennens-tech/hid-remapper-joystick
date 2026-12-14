@@ -1,7 +1,7 @@
 // TechRemap config commands for the Bluetooth firmware: the board info, the
 // list of paired devices (with the names they report) and forgetting one,
 // and the layer colour on the board's RGB LED (where the board has one).
-// Pin names are stored, but this build does not read GPIO pins yet.
+// and switches / outputs on the board's GPIO pins.
 
 #include "techremap_ble.h"
 
@@ -11,11 +11,14 @@
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/bluetooth/uuid.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
 
+#include "globals.h"
+#include "platform.h"
 #include "remapper.h"
 #include "techremap_ext.h"
 
@@ -479,6 +482,147 @@ bool techremap_ble_rgb_led() {
 }
 #endif
 
+// ── GPIO: switches between a pin and GND, and outputs ───────────────────────
+//
+// The app and the config talk about pin numbers 0-31 (usage page 0xFFF4); on
+// these boards that number is the one printed next to the pad (D1 on the XIAO,
+// P0.4 on the MDK dongle), mapped here to the real port and pin.
+
+struct board_pin_t {
+    uint8_t number;  // what the app shows and the config uses
+    uint8_t port;
+    uint8_t pin;
+};
+
+#if TECHREMAP_BOARD_ID == TECHREMAP_BOARD_XIAO_NRF52840
+// D0 is the pairing button; D6/D7 are the serial console
+static const board_pin_t board_pins_tbl[] = {
+    { 1, 0, 3 }, { 2, 0, 28 }, { 3, 0, 29 }, { 4, 0, 4 }, { 5, 0, 5 },
+    { 8, 1, 13 }, { 9, 1, 14 }, { 10, 1, 15 },
+};
+#elif TECHREMAP_BOARD_ID == TECHREMAP_BOARD_MDK_DONGLE
+// the twelve edge pads (P0.16 is wired to RESET and P0.18 is the button)
+static const board_pin_t board_pins_tbl[] = {
+    { 2, 0, 2 }, { 3, 0, 3 }, { 4, 0, 4 }, { 5, 0, 5 }, { 6, 0, 6 }, { 7, 0, 7 },
+    { 8, 0, 8 }, { 9, 0, 9 }, { 10, 0, 10 }, { 19, 0, 19 }, { 20, 0, 20 }, { 21, 0, 21 },
+};
+#else
+#define TECHREMAP_NO_GPIO 1
+#endif
+
+#ifndef TECHREMAP_NO_GPIO
+static const struct device* const gpio_ports[2] = {
+    DEVICE_DT_GET(DT_NODELABEL(gpio0)),
+    DEVICE_DT_GET(DT_NODELABEL(gpio1)),
+};
+static uint32_t gpio_out_mask_ = 0;    // by pin number
+static volatile bool gpio_dir_pending = true;
+static uint32_t gpio_prev = 0;         // 1 = pressed
+static uint64_t gpio_last_change[32] = {};
+static uint32_t gpio_out_shown = 0;
+static bool gpio_out_valid = false;
+
+static uint32_t gpio_board_mask() {
+    uint32_t mask = 0;
+    for (auto const& p : board_pins_tbl) {
+        mask |= 1u << p.number;
+    }
+    return mask;
+}
+
+void techremap_ble_gpio_masks(uint32_t in_mask, uint32_t out_mask) {
+    gpio_out_mask_ = out_mask & ~in_mask & gpio_board_mask();
+    gpio_dir_pending = true;
+}
+
+static void gpio_apply_dir() {
+    for (auto const& p : board_pins_tbl) {
+        if (!device_is_ready(gpio_ports[p.port])) {
+            continue;
+        }
+        if (gpio_out_mask_ & (1u << p.number)) {
+            // outputs start inactive; mode 1 ("open drain"): not driven until active
+            gpio_pin_configure(gpio_ports[p.port], p.pin, (gpio_output_mode == 1) ? GPIO_INPUT : GPIO_OUTPUT_LOW);
+        } else {
+            gpio_pin_configure(gpio_ports[p.port], p.pin, GPIO_INPUT | GPIO_PULL_UP);
+        }
+    }
+    gpio_out_valid = false;
+}
+
+void techremap_ble_gpio_read() {
+    if (gpio_dir_pending) {
+        gpio_dir_pending = false;
+        gpio_apply_dir();
+    }
+    gpio_port_value_t raw[2] = { 0, 0 };
+    for (int i = 0; i < 2; i++) {
+        if (device_is_ready(gpio_ports[i])) {
+            gpio_port_get_raw(gpio_ports[i], &raw[i]);
+        }
+    }
+    uint32_t pressed = 0;
+    for (auto const& p : board_pins_tbl) {
+        if (!(gpio_out_mask_ & (1u << p.number)) && !(raw[p.port] & (1u << p.pin))) {
+            pressed |= 1u << p.number;  // active low: the switch connects the pin to GND
+        }
+    }
+    uint32_t changed = pressed ^ gpio_prev;
+    if (changed == 0) {
+        return;
+    }
+    uint64_t now = get_time();
+    for (uint8_t i = 0; i < 32; i++) {
+        uint32_t bit = 1u << i;
+        if (!(changed & bit)) {
+            continue;
+        }
+        if (gpio_last_change[i] + gpio_debounce_time <= now) {
+            int32_t state = (pressed & bit) ? 1 : 0;
+            set_input_state(GPIO_USAGE_PAGE | i, state, state);
+            if (monitor_enabled) {
+                monitor_usage(GPIO_USAGE_PAGE | i, state, 0);
+            }
+            gpio_last_change[i] = now;
+            gpio_prev ^= bit;
+        }
+    }
+}
+
+void techremap_ble_gpio_write() {
+    uint32_t value = (gpio_out_state[0] | (gpio_out_state[1] << 8) | (gpio_out_state[2] << 16) | ((uint32_t) gpio_out_state[3] << 24)) & gpio_out_mask_;
+    memset(gpio_out_state, 0, sizeof(gpio_out_state));
+    if (gpio_out_valid && (value == gpio_out_shown)) {
+        return;
+    }
+    for (auto const& p : board_pins_tbl) {
+        uint32_t bit = 1u << p.number;
+        if (!(gpio_out_mask_ & bit) || (gpio_out_valid && !((value ^ gpio_out_shown) & bit))) {
+            continue;
+        }
+        bool on = value & bit;
+        if (gpio_output_mode == 1) {
+            // pull the pin to GND while active, let it float otherwise
+            gpio_pin_configure(gpio_ports[p.port], p.pin, on ? GPIO_OUTPUT_LOW : GPIO_INPUT);
+        } else {
+            gpio_pin_set_raw(gpio_ports[p.port], p.pin, on ? 1 : 0);
+        }
+    }
+    gpio_out_shown = value;
+    gpio_out_valid = true;
+}
+#else
+static uint32_t gpio_board_mask() {
+    return 0;
+}
+void techremap_ble_gpio_masks(uint32_t in_mask, uint32_t out_mask) {
+}
+void techremap_ble_gpio_read() {
+}
+void techremap_ble_gpio_write() {
+}
+#endif
+
 // ── config command hooks (called from config.cc) ────────────────────────────
 
 bool techremap_ext_handle_set(const set_feature_t* request) {
@@ -552,8 +696,8 @@ bool techremap_ext_handle_get(ConfigCommand command, uint8_t* reply) {
             info->board = TECHREMAP_BOARD_ID;
             info->nlayers = 4;
             info->onboard_led_pin = TECHREMAP_NO_PIN;
-            info->board_pins_mask = 0;
-            info->usable_pins_mask = 0;
+            info->board_pins_mask = gpio_board_mask();
+            info->usable_pins_mask = gpio_board_mask();
             info->max_strip_leds = 0;
             info->pin_name_len = TECHREMAP_PIN_NAME_LEN;
             info->active_strip_pin = TECHREMAP_NO_PIN;

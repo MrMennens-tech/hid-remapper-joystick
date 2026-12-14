@@ -1,13 +1,15 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=7';
-import * as M from './model.js?v=7';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=7';
-import { t, tKey, setLang, lang } from './i18n.js?v=7';
+import * as Dev from './device.js?v=8';
+import * as M from './model.js?v=8';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=8';
+import { t, tKey, setLang, lang } from './i18n.js?v=8';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840' };
 const isBtBoard = () => !!(S.ext && S.ext.board >= 8);
+// what is printed next to the pad on the board
+const pinLabel = n => !S.ext ? `GPIO ${n}` : S.ext.board === 8 ? `D${n}` : S.ext.board === 9 ? `P0.${n}` : `GPIO ${n}`;
 // boards with two chips: the second (B side) gets its firmware from the first
 const DUAL_BOARDS = [3, 4];
 const $ = id => document.getElementById(id);
@@ -34,7 +36,7 @@ const layerNo = l => l + 1;
 // ── names ────────────────────────────────────────────────────────────────────
 function sourceName(u, asStick = false) {
     const n = parseInt(u, 16), page = n >>> 16, low = n & 0xffff;
-    if (page === 0xfff4) return (S.ext && S.ext.pinNames[low]) || `GPIO ${low}`;
+    if (page === 0xfff4) return (S.ext && S.ext.pinNames[low]) || pinLabel(low);
     if (page === 0x0009) return t('Knop {n}', { n: low });
     if (page === 0xfff9) return 'D-pad ' + ({ 1: '←', 2: '→', 3: '↑', 4: '↓' }[low] || low);
     if (page === 0x0007) return tKey(keyName(u) || `Toets ${low}`);
@@ -339,15 +341,15 @@ function stripCurrent() {
 function renderBoard() {
     const card = $('board-card'), strip = $('strip-card');
     if (!S.ext) { card.innerHTML = needsExt('Bord inrichten'); strip.hidden = true; return; }
-    if (isBtBoard()) { card.innerHTML = `<h3>${esc(t('Jacks en pinnen'))}</h3><p class="sub">${esc(t('Schakelaars op de pinnen van de Bluetooth-versie komen in een volgende versie.'))}</p>`; strip.hidden = true; return; }
-    strip.hidden = false;
+    if (isBtBoard() && !S.ext.boardPins.length) { card.innerHTML = `<h3>${esc(t('Jacks en pinnen'))}</h3><p class="sub">${esc(t('Deze firmware leest geen pinnen uit.'))}</p>`; strip.hidden = true; return; }
+    strip.hidden = isBtBoard();
     const e = S.ext, led = e.led;
     const T = x => esc(t(x));
     card.innerHTML = `<h3>${T('Jacks en pinnen')}</h3><p class="sub">${T('Geef elke pin waar je een jack of schakelaar aan hebt gesoldeerd een naam. Die naam zie je daarna overal in plaats van het pinnummer. Druk op een schakelaar om te zien welke pin het is.')} ${T('Een schakelaar of jack sluit je aan tussen de pin en GND; meerdere schakelaars mogen dezelfde GND delen.')}</p>` +
         `<div class="pins">` + e.boardPins.map(p => {
             const taken = p === e.activeStripPin || p === led.stripPin;
-            return `<div class="pin${taken ? ' taken' : ''}" data-pin="${p}"><span class="lamp"></span><span class="n">GPIO ${p}</span>` +
-                `<input type="text" data-pinname="${p}" maxlength="16" placeholder="${T(taken ? 'LED-strip' : 'bijv. Input Jack 1')}" value="${esc(e.pinNames[p] || '')}" aria-label="${esc(t('Naam voor GPIO {n}', { n: p }))}"></div>`;
+            return `<div class="pin${taken ? ' taken' : ''}" data-pin="${p}"><span class="lamp"></span><span class="n">${esc(pinLabel(p))}</span>` +
+                `<input type="text" data-pinname="${p}" maxlength="16" placeholder="${T(taken ? 'LED-strip' : 'bijv. Input Jack 1')}" value="${esc(e.pinNames[p] || '')}" aria-label="${esc(t('Naam voor {pin}', { pin: pinLabel(p) }))}"></div>`;
         }).join('') + `</div>`;
     const mA = stripCurrent();
     strip.innerHTML = `<h3>${T('LED-strip of -ring')}</h3><p class="sub">${T('Een WS2812-strip of -ring die de laagkleur toont. Sluit de datalijn aan op de gekozen pin.')}</p>` +
@@ -371,6 +373,7 @@ const FIRMWARE = [
     { file: 'firmware/techremap_board_v7.uf2', name: 'HID Remapper-bord v7', note: 'Bord met twee chips. Na het flashen: Instellingen → “Flash de tweede chip”.' },
     { file: 'firmware/techremap_board_v8.uf2', name: 'HID Remapper-bord v8', note: 'Bord met één jack voor analoge invoer.' },
     { file: 'firmware/techremap_ble_xiao_nrf52840.uf2', name: 'Seeed XIAO nRF52840 (Bluetooth)', note: 'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.' },
+    { file: 'firmware/techremap_ble_mdk_dongle.uf2', name: 'makerdiary nRF52840 MDK USB Dongle (Bluetooth)', note: 'Ontvangt Bluetooth-apparaten. Druk twee keer snel op het knopje; er verschijnt een USB-schijf. Sleep het bestand erop. Alleen voor de dongle met UF2-bootloader (geleverd sinds 2023).' },
     { file: 'firmware/techremap_board_v8_3adc.uf2', name: 'HID Remapper-bord v8, 3 analoge ingangen', note: 'Aangepaste v8 met GPIO26, 27 en 28 als analoog en een NeoPixel (standaard op GP16, te wijzigen onder Bord inrichten).' },
 ];
 function firmwareHTML() {
@@ -614,7 +617,7 @@ function startDemo() {
     S.demo = true; S.connected = false; S.dirty = false;
     // "#bt" in the address shows the demo as the Bluetooth version
     S.bt = location.hash === '#bt';
-    if (S.bt) Object.assign(S.ext, { board: 8, onboardLedPin: null, maxStripLeds: 0, boardPins: [], usablePins: [], pinNames: {} });
+    if (S.bt) Object.assign(S.ext, { board: 8, onboardLedPin: null, maxStripLeds: 0, boardPins: [1, 2, 3, 4, 5, 8, 9, 10], usablePins: [1, 2, 3, 4, 5, 8, 9, 10], pinNames: { 1: 'Jack links' } });
     S.btDevices = S.bt ? DEMO_BT.map(d => ({ ...d })) : null; S.btForget = null;
     const sims = [['0xfff40002', 0], ['0xfff40003', 0], ['0xfff40004', 0], ['0x00090001', 0], ['0xfff90003', 0], ['0x00010030', 1], ['0x00010032', 1]];
     S.sims = sims;

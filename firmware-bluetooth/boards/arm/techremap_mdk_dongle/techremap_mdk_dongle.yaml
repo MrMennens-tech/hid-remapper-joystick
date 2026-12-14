@@ -1,0 +1,14 @@
+identifier: techremap_mdk_dongle
+name: makerdiary nRF52840 MDK USB Dongle (UF2)
+type: mcu
+arch: arm
+ram: 256
+flash: 1024
+toolchain:
+  - zephyr
+  - gnuarmemb
+supported:
+  - usb_device
+  - ble
+  - gpio
+  - pwm

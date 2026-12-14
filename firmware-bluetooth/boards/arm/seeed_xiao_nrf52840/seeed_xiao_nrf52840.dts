@@ -100,9 +100,10 @@
 	pinctrl-names = "default", "sleep";
 };
 
+/* TechRemap: I2C and SPI are off, so D4, D5 and D8-D10 are free for switches */
 &i2c0 {
 	compatible = "nordic,nrf-twi";
-	status = "okay";
+	status = "disabled";
 	pinctrl-0 = <&i2c0_default>;
 	pinctrl-1 = <&i2c0_sleep>;
 	pinctrl-names = "default", "sleep";
@@ -110,7 +111,7 @@
 
 &spi1 {
 	compatible = "nordic,nrf-spi";
-	status = "okay";
+	status = "disabled";
 	pinctrl-0 = <&spi1_default>;
 	pinctrl-1 = <&spi1_sleep>;
 	pinctrl-names = "default", "sleep";

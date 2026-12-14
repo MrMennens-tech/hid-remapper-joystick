@@ -6,6 +6,8 @@ add_compile_definitions(PERSISTED_CONFIG_SIZE=2048)
 add_compile_definitions(TECHREMAP_EXT=1)
 if(BOARD STREQUAL "seeed_xiao_nrf52840")
     add_compile_definitions(TECHREMAP_BOARD_ID=8)
+elseif(BOARD STREQUAL "techremap_mdk_dongle")
+    add_compile_definitions(TECHREMAP_BOARD_ID=9)
 endif()
 
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})

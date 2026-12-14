@@ -3,6 +3,8 @@
 
 const EN = {
     // Bluetooth
+    'makerdiary nRF52840 MDK USB Dongle (Bluetooth)': 'makerdiary nRF52840 MDK USB Dongle (Bluetooth)',
+    'Ontvangt Bluetooth-apparaten. Druk twee keer snel op het knopje; er verschijnt een USB-schijf. Sleep het bestand erop. Alleen voor de dongle met UF2-bootloader (geleverd sinds 2023).': 'Receives Bluetooth devices. Press the little button twice quickly; a USB drive appears. Drag the file onto it. Only for the dongle with the UF2 bootloader (shipped since 2023).',
     'Naam': 'Name', 'Bewaar': 'Save', 'bijv. Knop links': 'e.g. Left button', 'Naam voor dit apparaat': 'Name for this device',
     'Laat leeg om de eigen naam van het apparaat te gebruiken.': 'Leave empty to use the device’s own name.',
     'Naam bewaard.': 'Name saved.', 'Het apparaat krijgt weer zijn eigen naam.': 'The device gets its own name back.',
@@ -25,7 +27,8 @@ const EN = {
     'Brandt in de laagkleur: er is een apparaat verbonden.': 'Steady in the layer colour: a device is connected.',
     'Flitst één keer per seconde: nog niets verbonden, het bordje wacht op je apparaten.': 'Flashes once a second: nothing connected yet, the board is waiting for your devices.',
     'Knippert snel wit: het bordje zoekt een nieuw apparaat om te koppelen.': 'Blinks white quickly: the board is looking for a new device to pair.',
-    'Schakelaars op de pinnen van de Bluetooth-versie komen in een volgende versie.': 'Switches on the pins of the Bluetooth version are coming in a later version.',
+    'Deze firmware leest geen pinnen uit.': 'This firmware does not read any pins.',
+    'Naam voor {pin}': 'Name for {pin}',
     'Seeed XIAO nRF52840 (Bluetooth)': 'Seeed XIAO nRF52840 (Bluetooth)',
     'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.': 'Receives Bluetooth devices. Click the reset button twice quickly; a drive appears (XIAO-SENSE). Drag the file onto it.',
     // firmware download

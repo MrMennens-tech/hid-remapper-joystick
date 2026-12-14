@@ -934,6 +934,7 @@ void queue_get_feature_report(uint16_t interface, uint8_t report_id, uint8_t len
 }
 
 void set_gpio_inout_masks(uint32_t in_mask, uint32_t out_mask) {
+    techremap_ble_gpio_masks(in_mask, out_mask);
 }
 
 bool techremap_ble_hid_ready(struct bt_conn* conn) {
@@ -983,7 +984,9 @@ int main() {
             process_pending = true;
         }
         if (atomic_test_and_clear_bit(tick_pending, 0)) {
+            techremap_ble_gpio_read();
             process_mapping(true);
+            techremap_ble_gpio_write();
             process_pending = false;
         }
         if (!k_sem_take(&usb_sem0, K_NO_WAIT)) {

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+
+if BOARD_TECHREMAP_MDK_DONGLE
+
+config BOARD
+	default "techremap_mdk_dongle"
+
+config BT_CTLR
+	default BT
+
+endif # BOARD_TECHREMAP_MDK_DONGLE
