@@ -71,6 +71,8 @@ Boards:
 | `TR_BT_GET_DEVICE` | 69 | `uint32 index`; reply: `tr_bt_device_t` |
 | `TR_BT_FORGET` | 70 | `tr_bt_forget_t` (address type + address) |
 | `TR_BT_SET_NAME` | 71 | `tr_bt_set_name_t` (address + a name of your own; empty undoes it) |
+| `TR_SET_ANALOG` | 72 | `tr_analog_t` (only `analog_mask` is used: pins read as analog) |
+| `TR_GET_ANALOG` | 73 | reply: `tr_analog_t` (`analog_mask`, `capable_mask`) |
 
 - The list holds every paired device plus any device that is connected but
   not paired yet, with flags for connected / paired / inputs coming in.
@@ -96,3 +98,15 @@ Boards:
   Inputs have a pull-up and are active low (switch between pin and GND),
   debounced with the config's debounce time; outputs follow
   `gpio_output_mode` like on the RP2040.
+- Analog inputs (joystick, potentiometer): pins with an AIN can be switched
+  from switch to analog with `TR_SET_ANALOG` (applies at once, stored as
+  `trext/analog` when the config is saved). XIAO: D1-D5; MDK dongle:
+  P0.2-P0.5. The SAADC reads them at 12 bits, gain 1/4 against VDD/4, so the
+  range is 0 (GND) to 4095 (3V3) whatever the supply; lightly smoothed. Each
+  one reports usage `0xFFF8000N`, N = the printed pin number (on the RP2040
+  boards N is the ADC channel instead), with the same raw value as on the
+  RP2040, so the app's ADC expressions work unchanged. In the app the analog
+  pins pair up in order as joystick X / Y.
+- The Bluetooth firmware reports itself as "MT Bluetooth Hub" (USB product
+  and Bluetooth name); the word Bluetooth lets jfedor2's own config tool
+  recognise it as the Bluetooth variant.

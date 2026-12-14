@@ -41,6 +41,8 @@ enum class ConfigCommand : int8_t {
     TR_BT_GET_DEVICE = 69,  // Bluetooth build only
     TR_BT_FORGET = 70,      // Bluetooth build only
     TR_BT_SET_NAME = 71,    // Bluetooth build only
+    TR_SET_ANALOG = 72,     // Bluetooth build only
+    TR_GET_ANALOG = 73,     // Bluetooth build only
 };
 
 struct usage_def_t {

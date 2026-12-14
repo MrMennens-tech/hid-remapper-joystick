@@ -24,3 +24,6 @@ CONFIG_PINCTRL=y
 
 # TechRemap: layer colour on the RGB LED
 CONFIG_PWM=y
+
+# analog inputs (joystick / potentiometer) on the AIN pins
+CONFIG_ADC=y

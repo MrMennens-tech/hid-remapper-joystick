@@ -85,6 +85,16 @@ struct __attribute__((packed)) tr_bt_set_name_t {
     char name[TECHREMAP_BT_NAME_LEN];
 };
 
+// Bluetooth build: TR_SET_ANALOG chooses which pins are read as analog inputs
+// (a joystick or potentiometer) instead of as switches; TR_GET_ANALOG replies
+// with the current choice and the pins that can do it. Bits are pin numbers,
+// as in board_pins_mask. An analog pin reports usage 0xFFF8xxxx (xxxx = pin
+// number) with a raw 12-bit value, 0 at GND and 4095 at 3.3 V.
+struct __attribute__((packed)) tr_analog_t {
+    uint32_t analog_mask;         // TR_SET_ANALOG only looks at this field
+    uint32_t capable_mask;
+};
+
 // Read the stored settings. Must run before the GPIO pins are set up,
 // because the LED strip takes its pin away from the GPIO pool.
 void techremap_ext_load(const uint8_t* flash_sector, uint32_t board_pins_mask);

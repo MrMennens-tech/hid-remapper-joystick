@@ -233,6 +233,10 @@ input[type="color"] { width: 44px; height: 30px; padding: 0; border: 1px solid v
 .pin.active { border-color: var(--l2); }
 .pin.active .lamp { background: var(--l2); }
 .pin.taken { opacity: 0.55; }
+.pin { flex-wrap: wrap; }
+.pin select { flex: none; width: auto; font-size: 12px; padding: 4px 6px; }
+.pin .pin-role { flex-basis: 100%; padding-left: 76px; font-size: 12px; color: var(--text-2); }
+.pin.analog .lamp { border-radius: 3px; }
 .switch-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 12px; margin-top: 8px; border-top: 1px solid var(--border); font-size: 13px; color: var(--text-2); }
 .xbtn { font: inherit; font-size: 12px; color: var(--text-2); background: none; border: 1px solid var(--border); border-radius: 8px; padding: 2px 8px; cursor: pointer; margin-left: auto; }
 .xbtn:hover { color: var(--text-1); border-color: var(--border-hi); }

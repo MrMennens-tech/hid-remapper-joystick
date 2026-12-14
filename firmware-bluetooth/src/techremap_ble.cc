@@ -12,6 +12,8 @@
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/bluetooth/uuid.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/adc.h>
+#include <hal/nrf_saadc.h>
 #include <zephyr/drivers/pwm.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -375,6 +377,9 @@ static char pin_names[TECHREMAP_NPINS][TECHREMAP_PIN_NAME_LEN] = {};
 static uint8_t requested_pin = 0;
 static tr_led_t saved_led;
 static char saved_pin_names[TECHREMAP_NPINS][TECHREMAP_PIN_NAME_LEN];
+static uint32_t analog_mask = 0;       // pins read as analog inputs (by pin number)
+static uint32_t saved_analog_mask = 0;
+static volatile bool analog_pending = true;
 
 static int ext_settings_set(const char* key, size_t len, settings_read_cb read_cb, void* cb_arg) {
     if (!strcmp(key, "led") && (len == sizeof(led))) {
@@ -384,6 +389,10 @@ static int ext_settings_set(const char* key, size_t len, settings_read_cb read_c
         }
     } else if (!strcmp(key, "pins") && (len == sizeof(pin_names))) {
         read_cb(cb_arg, pin_names, sizeof(pin_names));
+    } else if (!strcmp(key, "analog") && (len == sizeof(analog_mask))) {
+        read_cb(cb_arg, &analog_mask, sizeof(analog_mask));
+        saved_analog_mask = analog_mask;
+        analog_pending = true;
     }
     memcpy(&saved_led, &led, sizeof(led));
     memcpy(saved_pin_names, pin_names, sizeof(pin_names));
@@ -404,6 +413,11 @@ void techremap_ble_persist() {
     if (memcmp(saved_pin_names, pin_names, sizeof(pin_names))) {
         if (!settings_save_one("trext/pins", pin_names, sizeof(pin_names))) {
             memcpy(saved_pin_names, pin_names, sizeof(pin_names));
+        }
+    }
+    if (saved_analog_mask != analog_mask) {
+        if (!settings_save_one("trext/analog", &analog_mask, sizeof(analog_mask))) {
+            saved_analog_mask = analog_mask;
         }
     }
 }
@@ -488,23 +502,26 @@ bool techremap_ble_rgb_led() {
 // these boards that number is the one printed next to the pad (D1 on the XIAO,
 // P0.4 on the MDK dongle), mapped here to the real port and pin.
 
+#define NO_AIN 0xFF
 struct board_pin_t {
     uint8_t number;  // what the app shows and the config uses
     uint8_t port;
     uint8_t pin;
+    uint8_t ain;     // SAADC input (AIN0-7) if the pin can be read as analog
 };
 
 #if TECHREMAP_BOARD_ID == TECHREMAP_BOARD_XIAO_NRF52840
 // D0 is the pairing button; D6/D7 are the serial console
 static const board_pin_t board_pins_tbl[] = {
-    { 1, 0, 3 }, { 2, 0, 28 }, { 3, 0, 29 }, { 4, 0, 4 }, { 5, 0, 5 },
-    { 8, 1, 13 }, { 9, 1, 14 }, { 10, 1, 15 },
+    { 1, 0, 3, 1 }, { 2, 0, 28, 4 }, { 3, 0, 29, 5 }, { 4, 0, 4, 2 }, { 5, 0, 5, 3 },
+    { 8, 1, 13, NO_AIN }, { 9, 1, 14, NO_AIN }, { 10, 1, 15, NO_AIN },
 };
 #elif TECHREMAP_BOARD_ID == TECHREMAP_BOARD_MDK_DONGLE
 // the twelve edge pads (P0.16 is wired to RESET and P0.18 is the button)
 static const board_pin_t board_pins_tbl[] = {
-    { 2, 0, 2 }, { 3, 0, 3 }, { 4, 0, 4 }, { 5, 0, 5 }, { 6, 0, 6 }, { 7, 0, 7 },
-    { 8, 0, 8 }, { 9, 0, 9 }, { 10, 0, 10 }, { 19, 0, 19 }, { 20, 0, 20 }, { 21, 0, 21 },
+    { 2, 0, 2, 0 }, { 3, 0, 3, 1 }, { 4, 0, 4, 2 }, { 5, 0, 5, 3 },
+    { 6, 0, 6, NO_AIN }, { 7, 0, 7, NO_AIN }, { 8, 0, 8, NO_AIN }, { 9, 0, 9, NO_AIN },
+    { 10, 0, 10, NO_AIN }, { 19, 0, 19, NO_AIN }, { 20, 0, 20, NO_AIN }, { 21, 0, 21, NO_AIN },
 };
 #else
 #define TECHREMAP_NO_GPIO 1
@@ -530,17 +547,114 @@ static uint32_t gpio_board_mask() {
     return mask;
 }
 
+static uint32_t analog_capable_mask() {
+    uint32_t mask = 0;
+    for (auto const& p : board_pins_tbl) {
+        if (p.ain != NO_AIN) {
+            mask |= 1u << p.number;
+        }
+    }
+    return mask;
+}
+
+static uint32_t gpio_out_requested = 0;
+
 void techremap_ble_gpio_masks(uint32_t in_mask, uint32_t out_mask) {
-    gpio_out_mask_ = out_mask & ~in_mask & gpio_board_mask();
+    gpio_out_requested = out_mask & ~in_mask;
+    gpio_out_mask_ = gpio_out_requested & gpio_board_mask() & ~analog_mask;
     gpio_dir_pending = true;
 }
+
+// ── analog inputs (joystick, potentiometer) on the pins that have an AIN ────
+//
+// Gain 1/4 against VDD/4 means the full range is 0 V to VDD, so a potentiometer
+// between 3V3 and GND reads 0-4095 regardless of the exact supply voltage, the
+// same raw 12-bit range as the analog inputs on the RP2040 boards.
+
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(adc), okay) && defined(CONFIG_ADC)
+#define TECHREMAP_ANALOG 1
+#define ADC_USAGE_PAGE 0xFFF80000
+static const struct device* const adc_dev = DEVICE_DT_GET(DT_NODELABEL(adc));
+static uint8_t adc_channels = 0;       // SAADC channels in use; channel n reads AINn
+static uint8_t adc_pin[8];             // pin number per channel
+static int32_t adc_value[8];
+static bool adc_calibrate = true;
+static bool adc_fresh = true;
+
+static void analog_apply() {
+    adc_channels = 0;
+    if (!device_is_ready(adc_dev)) {
+        return;
+    }
+    for (auto const& p : board_pins_tbl) {
+        if ((p.ain == NO_AIN) || !(analog_mask & (1u << p.number))) {
+            continue;
+        }
+        struct adc_channel_cfg cfg = {};
+        cfg.gain = ADC_GAIN_1_4;
+        cfg.reference = ADC_REF_VDD_1_4;
+        cfg.acquisition_time = ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 10);
+        cfg.channel_id = p.ain;
+        cfg.input_positive = NRF_SAADC_INPUT_AIN0 + p.ain;
+        if (adc_channel_setup(adc_dev, &cfg) == 0) {
+            adc_channels |= 1u << p.ain;
+            adc_pin[p.ain] = p.number;
+        }
+    }
+    adc_calibrate = true;
+    adc_fresh = true;
+}
+
+static void analog_read() {
+    if (adc_channels == 0) {
+        return;
+    }
+    int16_t buf[8];
+    struct adc_sequence seq = {};
+    seq.channels = adc_channels;
+    seq.buffer = buf;
+    seq.buffer_size = sizeof(buf);
+    seq.resolution = 12;
+    seq.calibrate = adc_calibrate;
+    if (adc_read(adc_dev, &seq) != 0) {
+        return;
+    }
+    adc_calibrate = false;
+    int k = 0;
+    for (int ch = 0; ch < 8; ch++) {
+        if (!(adc_channels & (1u << ch))) {
+            continue;
+        }
+        int32_t v = buf[k++];
+        v = (v < 0) ? 0 : (v > 4095) ? 4095 : v;
+        // a little smoothing takes the jitter out of the lowest bits
+        int32_t prev = adc_value[ch];
+        int32_t smooth = adc_fresh ? v : (prev * 3 + v + 2) / 4;
+        adc_value[ch] = smooth;
+        uint32_t usage = ADC_USAGE_PAGE | adc_pin[ch];
+        set_input_state(usage, smooth, smooth >> 4);
+        if (monitor_enabled && (adc_fresh || (smooth != prev))) {
+            monitor_usage(usage, smooth, 0);
+        }
+    }
+    adc_fresh = false;
+}
+#else
+static void analog_apply() {
+}
+static void analog_read() {
+}
+#endif
 
 static void gpio_apply_dir() {
     for (auto const& p : board_pins_tbl) {
         if (!device_is_ready(gpio_ports[p.port])) {
             continue;
         }
-        if (gpio_out_mask_ & (1u << p.number)) {
+        if (analog_mask & (1u << p.number)) {
+            // the SAADC takes the pin; no pull-up, or the reading would be off
+            gpio_pin_configure(gpio_ports[p.port], p.pin, GPIO_DISCONNECTED);
+        } else if (gpio_out_mask_ & (1u << p.number)) {
             // outputs start inactive; mode 1 ("open drain"): not driven until active
             gpio_pin_configure(gpio_ports[p.port], p.pin, (gpio_output_mode == 1) ? GPIO_INPUT : GPIO_OUTPUT_LOW);
         } else {
@@ -551,10 +665,17 @@ static void gpio_apply_dir() {
 }
 
 void techremap_ble_gpio_read() {
+    if (analog_pending) {
+        analog_pending = false;
+        gpio_out_mask_ = gpio_out_requested & gpio_board_mask() & ~analog_mask;
+        gpio_dir_pending = true;
+        analog_apply();
+    }
     if (gpio_dir_pending) {
         gpio_dir_pending = false;
         gpio_apply_dir();
     }
+    analog_read();
     gpio_port_value_t raw[2] = { 0, 0 };
     for (int i = 0; i < 2; i++) {
         if (device_is_ready(gpio_ports[i])) {
@@ -563,7 +684,7 @@ void techremap_ble_gpio_read() {
     }
     uint32_t pressed = 0;
     for (auto const& p : board_pins_tbl) {
-        if (!(gpio_out_mask_ & (1u << p.number)) && !(raw[p.port] & (1u << p.pin))) {
+        if (!((gpio_out_mask_ | analog_mask) & (1u << p.number)) && !(raw[p.port] & (1u << p.pin))) {
             pressed |= 1u << p.number;  // active low: the switch connects the pin to GND
         }
     }
@@ -615,6 +736,9 @@ void techremap_ble_gpio_write() {
 static uint32_t gpio_board_mask() {
     return 0;
 }
+static uint32_t analog_capable_mask() {
+    return 0;
+}
 void techremap_ble_gpio_masks(uint32_t in_mask, uint32_t out_mask) {
 }
 void techremap_ble_gpio_read() {
@@ -642,6 +766,12 @@ bool techremap_ext_handle_set(const set_feature_t* request) {
         }
         case ConfigCommand::TR_GET_PIN_NAME:
             requested_pin = ((const get_indexed_t*) request->data)->requested_index;
+            return true;
+        case ConfigCommand::TR_GET_ANALOG:
+            return true;
+        case ConfigCommand::TR_SET_ANALOG:
+            analog_mask = ((const tr_analog_t*) request->data)->analog_mask & analog_capable_mask();
+            analog_pending = true;
             return true;
         case ConfigCommand::TR_BT_GET_DEVICE:
             requested_index = ((const get_indexed_t*) request->data)->requested_index;
@@ -717,8 +847,15 @@ bool techremap_ext_handle_get(ConfigCommand command, uint8_t* reply) {
         case ConfigCommand::TR_BT_GET_DEVICE:
             fill_device(requested_index, (tr_bt_device_t*) reply);
             return true;
+        case ConfigCommand::TR_GET_ANALOG: {
+            tr_analog_t* out = (tr_analog_t*) reply;
+            out->analog_mask = analog_mask;
+            out->capable_mask = analog_capable_mask();
+            return true;
+        }
         case ConfigCommand::TR_BT_FORGET:
         case ConfigCommand::TR_BT_SET_NAME:
+        case ConfigCommand::TR_SET_ANALOG:
             return true;
         default:
             return false;

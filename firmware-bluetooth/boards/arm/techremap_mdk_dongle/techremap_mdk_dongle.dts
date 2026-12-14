@@ -78,6 +78,10 @@
 	pinctrl-names = "default", "sleep";
 };
 
+&adc {
+	status = "okay";
+};
+
 &gpiote {
 	status = "okay";
 };

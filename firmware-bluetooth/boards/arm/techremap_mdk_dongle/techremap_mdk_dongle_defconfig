@@ -19,3 +19,6 @@ CONFIG_NFCT_PINS_AS_GPIOS=y
 CONFIG_SERIAL=n
 CONFIG_CONSOLE=n
 CONFIG_UART_CONSOLE=n
+
+# analog inputs (joystick / potentiometer) on the AIN pins
+CONFIG_ADC=y

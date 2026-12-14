@@ -57,6 +57,8 @@ const TR_GET_PIN_NAME     = 68;
 const TR_BT_GET_DEVICE    = 69;
 const TR_BT_FORGET        = 70;
 const TR_BT_SET_NAME      = 71;
+const TR_SET_ANALOG       = 72;
+const TR_GET_ANALOG       = 73;
 const TR_BT_NAME_LEN      = 18;
 const TR_NO_PIN           = 0xFF;
 const TR_NAME_LEN         = 16;
@@ -511,7 +513,7 @@ export async function loadExt() {
         boardPins: maskToPins(info[4]), usablePins: maskToPins(info[5]),
         maxStripLeds: info[6],
         activeStripPin: info[8] === TR_NO_PIN ? null : info[8],
-        led: null, pinNames: {},
+        led: null, pinNames: {}, analogPins: [], analogCapable: [],
     };
     await sendFeatureCommand(TR_GET_LED);
     const l = await readConfigFeature([UINT8,UINT8,UINT8,UINT8,UINT32,UINT32,UINT32,UINT32]);
@@ -528,7 +530,27 @@ export async function loadExt() {
         const name = decoder.decode(new Uint8Array(end < 0 ? bytes : bytes.slice(0, end)));
         if (name) ext.pinNames[pin] = name;
     }
+    if (ext.board >= 8) {
+        // Bluetooth boards: which pins can be (and are) read as analog inputs
+        try {
+            await sendFeatureCommand(TR_GET_ANALOG);
+            const a = await readConfigFeature([UINT32, UINT32]);
+            const capable = maskToPins(a[1]).filter(p => ext.boardPins.includes(p));
+            if (capable.length && maskToPins(a[1]).length === capable.length) {
+                ext.analogCapable = capable;
+                ext.analogPins = maskToPins(a[0]).filter(p => capable.includes(p));
+            }
+        } catch (_) { /* older firmware without analog inputs */ }
+    }
     return ext;
+}
+
+const pinsToMask = pins => pins.reduce((m, p) => (m | (1 << p)) >>> 0, 0);
+
+// Switch pins between switch and analog input right away (saved with the config).
+export async function previewAnalog(ext) {
+    if (!device || busy || !ext.analogCapable.length) return;
+    await sendFeatureCommand(TR_SET_ANALOG, [[UINT32, pinsToMask(ext.analogPins)], [UINT32, 0]]);
 }
 
 function maskToPins(mask) {
@@ -568,6 +590,9 @@ async function sendExt(ext) {
     for (const pin of ext.boardPins) {
         await sendFeatureCommand(TR_SET_PIN_NAME,
             [[UINT8, pin]].concat(pinNameBytes(ext.pinNames[pin] || '').map(b => [UINT8, b])));
+    }
+    if (ext.analogCapable && ext.analogCapable.length) {
+        await sendFeatureCommand(TR_SET_ANALOG, [[UINT32, pinsToMask(ext.analogPins)], [UINT32, 0]]);
     }
 }
 

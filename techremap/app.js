@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=9';
-import * as M from './model.js?v=9';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=9';
-import { t, tKey, setLang, lang } from './i18n.js?v=9';
+import * as Dev from './device.js?v=10';
+import * as M from './model.js?v=10';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=10';
+import { t, tKey, setLang, lang } from './i18n.js?v=10';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840' };
@@ -48,7 +48,12 @@ function sourceName(u, asStick = false) {
     if (page === 0x0002 && low === 0xc4) return t('Gaspedaal');
     if (page === 0x0002 && low === 0xc5) return t('Rempedaal');
     if (page === 0xfff3) return t('Expressie {n}', { n: low });
-    if (page === 0xfff8) return asStick && M.stickPair(u) ? t('Joystick op de analoge ingangen') : t('Analoge ingang {n}', { n: low + 1 });
+    if (page === 0xfff8) {
+        if (asStick && M.stickPair(u)) return t('Joystick op de analoge ingangen');
+        // Bluetooth boards number their analog inputs by pin; the RP2040 boards by ADC channel
+        if (isBtBoard()) return (S.ext.pinNames[low] || t('Analoog {pin}', { pin: pinLabel(low) }));
+        return t('Analoge ingang {n}', { n: low + 1 });
+    }
     return u;
 }
 function targetName(u) {
@@ -67,9 +72,19 @@ const REASONS = {
 const stickLike = c => c.kind === 'stick' || c.kind === 'expr';
 // boards that have analog inputs of their own (HID Remapper v8 and the 3-input variant)
 const ANALOG_BOARDS = [5, 7];
-const hasAnalog = () => !!(S.ext && ANALOG_BOARDS.includes(S.ext.board));
+const hasAnalog = () => !!(S.ext && (ANALOG_BOARDS.includes(S.ext.board) || (S.ext.analogPins || []).length));
 // on the 3-input variant the joystick is X on analog 3 (GPIO28) and Y on analog 1 (GPIO26)
 const ANALOG_PAIRS = { 7: [['0xfff80002', '0xfff80000']] };
+// Which analog inputs form a joystick. On the Bluetooth boards the pins you set to
+// analog pair up in order: the first is X and the second Y, then the next two.
+function analogPairs() {
+    if (!S.ext) return [];
+    if (ANALOG_PAIRS[S.ext.board]) return ANALOG_PAIRS[S.ext.board];
+    const pins = (S.ext.analogPins || []).slice().sort((a, b) => a - b), pairs = [];
+    for (let i = 0; i + 1 < pins.length; i += 2) pairs.push([M.hex(0xfff80000 | pins[i]), M.hex(0xfff80000 | pins[i + 1])]);
+    return pairs;
+}
+const applyStickPairs = () => M.setStickPairs(analogPairs(), S.ext && S.ext.board === 7 ? { x: -100, y: 100 } : null);
 
 // ── changing the config ──────────────────────────────────────────────────────
 function change(text, fn) {
@@ -168,7 +183,7 @@ function paintPressed() {
 }
 function paintPins() {
     document.querySelectorAll('.pin[data-pin]').forEach(el =>
-        el.classList.toggle('active', S.active.has(M.hex(0xfff40000 | Number(el.dataset.pin)))));
+        el.classList.toggle('active', S.active.has(M.hex(0xfff40000 | Number(el.dataset.pin))) || S.active.has(M.hex(0xfff80000 | Number(el.dataset.pin)))));
 }
 
 // ── rendering: Knoppen ───────────────────────────────────────────────────────
@@ -345,11 +360,20 @@ function renderBoard() {
     strip.hidden = isBtBoard();
     const e = S.ext, led = e.led;
     const T = x => esc(t(x));
+    const capable = e.analogCapable || [], analog = e.analogPins || [];
+    const pairs = analogPairs(), role = p => {
+        const u = M.hex(0xfff80000 | p), pr = pairs.find(x => x.includes(u));
+        return pr ? t(pr[0] === u ? 'joystick X' : 'joystick Y') : t('potmeter');
+    };
     card.innerHTML = `<h3>${T('Jacks en pinnen')}</h3><p class="sub">${T('Geef elke pin waar je een jack of schakelaar aan hebt gesoldeerd een naam. Die naam zie je daarna overal in plaats van het pinnummer. Druk op een schakelaar om te zien welke pin het is.')} ${T('Een schakelaar of jack sluit je aan tussen de pin en GND; meerdere schakelaars mogen dezelfde GND delen.')}</p>` +
+        (capable.length ? `<p class="sub">${T('Een joystick of potmeter kan op de pinnen met een keuzelijst: zet die pin op Analoog. Sluit de potmeter aan op 3V3 en GND, en de middelste poot (de loper) op de pin. Twee analoge pinnen samen vormen een joystick: de eerste is X, de tweede Y.')}</p>` : '') +
         `<div class="pins">` + e.boardPins.map(p => {
-            const taken = p === e.activeStripPin || p === led.stripPin;
-            return `<div class="pin${taken ? ' taken' : ''}" data-pin="${p}"><span class="lamp"></span><span class="n">${esc(pinLabel(p))}</span>` +
-                `<input type="text" data-pinname="${p}" maxlength="16" placeholder="${T(taken ? 'LED-strip' : 'bijv. Input Jack 1')}" value="${esc(e.pinNames[p] || '')}" aria-label="${esc(t('Naam voor {pin}', { pin: pinLabel(p) }))}"></div>`;
+            const taken = p === e.activeStripPin || p === led.stripPin, isA = analog.includes(p);
+            return `<div class="pin${taken ? ' taken' : ''}${isA ? ' analog' : ''}" data-pin="${p}"><span class="lamp"></span><span class="n">${esc(pinLabel(p))}</span>` +
+                `<input type="text" data-pinname="${p}" maxlength="16" placeholder="${T(taken ? 'LED-strip' : isA ? 'bijv. Joystick' : 'bijv. Input Jack 1')}" value="${esc(e.pinNames[p] || '')}" aria-label="${esc(t('Naam voor {pin}', { pin: pinLabel(p) }))}">` +
+                (capable.includes(p) ? `<select data-pinmode="${p}" aria-label="${esc(t('Soort invoer op {pin}', { pin: pinLabel(p) }))}"><option value="switch">${T('Schakelaar')}</option><option value="analog"${isA ? ' selected' : ''}>${T('Analoog')}</option></select>` +
+                    (isA ? `<span class="pin-role">${esc(role(p))}</span>` : '') : '') +
+                `</div>`;
         }).join('') + `</div>`;
     const mA = stripCurrent();
     strip.innerHTML = `<h3>${T('LED-strip of -ring')}</h3><p class="sub">${T('Een WS2812-strip of -ring die de laagkleur toont. Sluit de datalijn aan op de gekozen pin.')}</p>` +
@@ -529,7 +553,7 @@ async function connect() {
         const info = await Dev.connectDevice();
         S.cfg = M.normalize(await Dev.loadConfig());
         S.ext = await Dev.loadExt();
-        M.setStickPairs(S.ext ? ANALOG_PAIRS[S.ext.board] || [] : [], S.ext && S.ext.board === 7 ? { x: -100, y: 100 } : null);
+        applyStickPairs();
         S.connected = true; S.demo = false; S.dirty = false;
         S.deviceName = info.name || 'HID Remapper';
         S.bt = !!info.isBluetoothVariant || isBtBoard();
@@ -617,7 +641,8 @@ function startDemo() {
     S.demo = true; S.connected = false; S.dirty = false;
     // "#bt" in the address shows the demo as the Bluetooth version
     S.bt = location.hash === '#bt';
-    if (S.bt) Object.assign(S.ext, { board: 8, onboardLedPin: null, maxStripLeds: 0, boardPins: [1, 2, 3, 4, 5, 8, 9, 10], usablePins: [1, 2, 3, 4, 5, 8, 9, 10], pinNames: { 1: 'Jack links' } });
+    if (S.bt) Object.assign(S.ext, { board: 8, onboardLedPin: null, maxStripLeds: 0, boardPins: [1, 2, 3, 4, 5, 8, 9, 10], usablePins: [1, 2, 3, 4, 5, 8, 9, 10], pinNames: { 1: 'Jack links' }, analogCapable: [1, 2, 3, 4, 5], analogPins: [2, 3] });
+    applyStickPairs();
     S.btDevices = S.bt ? DEMO_BT.map(d => ({ ...d })) : null; S.btForget = null;
     const sims = [['0xfff40002', 0], ['0xfff40003', 0], ['0xfff40004', 0], ['0x00090001', 0], ['0xfff90003', 0], ['0x00010030', 1], ['0x00010032', 1]];
     S.sims = sims;
@@ -780,6 +805,13 @@ function onChange(e) {
         S.devChanged = true;
     }
     else if (tg.id === 'pass') { S.cfg.unmapped_passthrough_layers = tg.checked ? [0, 1, 2, 3] : []; }
+    else if (tg.dataset.pinmode !== undefined) {
+        const p = Number(tg.dataset.pinmode), set = new Set(S.ext.analogPins || []);
+        tg.value === 'analog' ? set.add(p) : set.delete(p);
+        S.ext.analogPins = [...set].sort((a, b) => a - b);
+        applyStickPairs();
+        if (!S.demo) Dev.previewAnalog(S.ext).catch(() => {});
+    }
     else if (tg.id === 'strip-pin') { S.ext.led.stripPin = tg.value === '' ? null : Number(tg.value); }
     else if (tg.id === 'strip-count') { S.ext.led.stripCount = Math.max(0, Math.min(S.ext.maxStripLeds, Number(tg.value) || 0)); previewLed(); }
     else if (tg.id === 'strip-order') { S.ext.led.stripOrder = Number(tg.value); previewLed(); }
@@ -790,7 +822,7 @@ function onChange(e) {
     render();
 }
 function exportFile() {
-    const data = JSON.stringify({ ...S.cfg, techremap: S.ext ? { led: S.ext.led, pinNames: S.ext.pinNames } : undefined }, null, 2);
+    const data = JSON.stringify({ ...S.cfg, techremap: S.ext ? { led: S.ext.led, pinNames: S.ext.pinNames, analogPins: S.ext.analogPins || [] } : undefined }, null, 2);
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
     a.download = 'techremap-config.json';
@@ -803,7 +835,8 @@ async function importFile(file) {
         const parsed = Dev.importConfigJSON(await file.text());
         const extra = parsed.techremap; delete parsed.techremap;
         S.cfg = M.normalize({ ...Dev.makeDefaultConfig(), ...parsed });
-        if (extra && S.ext) { Object.assign(S.ext.led, extra.led || {}); S.ext.pinNames = extra.pinNames || {}; previewLed(); }
+        if (extra && S.ext) { Object.assign(S.ext.led, extra.led || {}); S.ext.pinNames = extra.pinNames || {}; previewLed();
+            if ((S.ext.analogCapable || []).length) { S.ext.analogPins = (extra.analogPins || []).filter(p => S.ext.analogCapable.includes(p)); applyStickPairs(); if (!S.demo) Dev.previewAnalog(S.ext).catch(() => {}); } }
         S.dirty = true; S.selected = null; S.last = null;
         toast(t('Bestand geladen. Klik op “Opslaan op bordje” om het te bewaren.'));
     } catch (e) {
