@@ -55,7 +55,7 @@ The structs are in `firmware/src/techremap_ext.h`.
 - Each GPIO pin can carry a 16-byte UTF-8 name (for example "Input Jack 1").
   The firmware only stores it.
 
-## Bluetooth version (nRF52840)
+## Bluetooth version (nRF52840, BLE)
 
 `firmware-bluetooth/` builds with the same extensions switched on
 (`TECHREMAP_EXT`), implemented in `firmware-bluetooth/src/techremap_ble.cc`.
@@ -65,6 +65,36 @@ Boards:
 |---|---|---|---|---|
 | Seeed XIAO nRF52840 | `seeed_xiao_nrf52840` | 8 | D1-D5, D8-D10 | D0 = pairing button, D6/D7 = serial console; I2C and SPI are disabled so D4/D5/D8-D10 are free |
 | makerdiary nRF52840 MDK USB Dongle | `techremap_mdk_dongle` | 9 | P0.2-P0.10, P0.19-P0.21 | UF2 bootloader 0.7.1 without SoftDevice: app at 0x1000; the button is RESET, so pair from the app; no serial console |
+
+## Bluetooth Classic version (Pico 2 W)
+
+`firmware-pico2w/` is the classic Bluetooth (BR/EDR) HID host for the
+**Raspberry Pi Pico 2 W** (RP2350 + CYW43439 via BTstack). Many game
+controllers only speak classic Bluetooth; the nRF52840 build cannot see them.
+
+| Board | `PICO_BOARD` | ID | GPIO | Notes |
+|---|---|---|---|---|
+| Raspberry Pi Pico 2 W | `pico2_w` | 11 | `GP`n (printed pin = GPIO number) | Pairing button **GP15** (active low); UART debug on GP0/GP1; analog capable GP26–28; onboard LED is on the CYW43 (status only); optional WS2812 strip via PIO |
+
+Build:
+
+```bash
+cd firmware-pico2w && mkdir build && cd build
+cmake -DPICO_BOARD=pico2_w ..
+make techremap_pico2w
+```
+
+Flash the UF2 (hold BOOTSEL while plugging in; drive `RP2350`). USB product
+name is **MT Bluetooth Hub** (manufacturer Mennens.Tech). Classic devices use
+`addr_type` `0x10` in `TR_BT_GET_DEVICE` so they are distinct from BLE types
+0/1. Analog usages use pin number N (`0xFFF8000N`), same convention as the
+nRF Bluetooth boards.
+
+**Hardware status:** pairing, reconnect, abxylute M4 / DualShock 4 / Switch
+Pro over classic BT, GPIO and strip behaviour are **not fully validated on
+hardware** in this tree yet — treat early UF2s as experimental.
+
+BTstack licence: see [docs/BTSTACK-LICENSE.md](docs/BTSTACK-LICENSE.md).
 
 | Command | No. | Payload |
 |---|---|---|

@@ -1,15 +1,15 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=10';
-import * as M from './model.js?v=10';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=10';
-import { t, tKey, setLang, lang } from './i18n.js?v=10';
+import * as Dev from './device.js?v=11';
+import * as M from './model.js?v=11';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=11';
+import { t, tKey, setLang, lang } from './i18n.js?v=11';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
-const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840' };
+const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840', 11: 'Raspberry Pi Pico 2 W (Bluetooth)' };
 const isBtBoard = () => !!(S.ext && S.ext.board >= 8);
 // what is printed next to the pad on the board
-const pinLabel = n => !S.ext ? `GPIO ${n}` : S.ext.board === 8 ? `D${n}` : S.ext.board === 9 ? `P0.${n}` : `GPIO ${n}`;
+const pinLabel = n => !S.ext ? `GPIO ${n}` : S.ext.board === 8 ? `D${n}` : S.ext.board === 9 ? `P0.${n}` : S.ext.board === 11 ? `GP${n}` : `GPIO ${n}`;
 // boards with two chips: the second (B side) gets its firmware from the first
 const DUAL_BOARDS = [3, 4];
 const $ = id => document.getElementById(id);
@@ -398,6 +398,7 @@ const FIRMWARE = [
     { file: 'firmware/techremap_board_v8.uf2', name: 'HID Remapper-bord v8', note: 'Bord met één jack voor analoge invoer.' },
     { file: 'firmware/techremap_ble_xiao_nrf52840.uf2', name: 'Seeed XIAO nRF52840 (Bluetooth)', note: 'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.' },
     { file: 'firmware/techremap_ble_mdk_dongle.uf2', name: 'makerdiary nRF52840 MDK USB Dongle (Bluetooth)', note: 'Ontvangt Bluetooth-apparaten. Druk twee keer snel op het knopje; er verschijnt een USB-schijf. Sleep het bestand erop. Alleen voor de dongle met UF2-bootloader (geleverd sinds 2023).' },
+    { file: 'firmware/techremap_bt_pico2w.uf2', name: 'Raspberry Pi Pico 2 W (Bluetooth)', note: 'Ontvangt classic Bluetooth-controllers (en kan later ook BLE). Houd BOOTSEL ingedrukt terwijl je steekt; er verschijnt een schijf RP2350. Sleep het bestand erop.' },
     { file: 'firmware/techremap_board_v8_3adc.uf2', name: 'HID Remapper-bord v8, 3 analoge ingangen', note: 'Aangepaste v8 met GPIO26, 27 en 28 als analoog en een NeoPixel (standaard op GP16, te wijzigen onder Bord inrichten).' },
 ];
 function firmwareHTML() {
@@ -452,8 +453,9 @@ function renderBt() {
             <div class="bt-name"><input type="text" id="bt-name-input" maxlength="18" value="${esc(d.name)}" placeholder="${T('bijv. Knop links')}" aria-label="${T('Naam voor dit apparaat')}">
             <span>${T('Laat leeg om de eigen naam van het apparaat te gebruiken.')}</span></div>
             <span class="bt-ask"><button type="button" class="btn primary" data-bt-save="${esc(d.address)}">${T('Bewaar')}</button> <button type="button" class="btn" data-bt-cancel>${T('Annuleer')}</button></span></div>`;
+        const radio = (d.addrType === 0x10) ? ' · ' + T('classic') : (d.addrType === 0 || d.addrType === 1) ? ' · ' + T('BLE') : '';
         return `<div class="bt-dev ${state}"><span class="lamp" aria-hidden="true"></span>
-            <div class="bt-name"><b>${esc(d.name || t('Apparaat zonder naam'))}</b><span>${T(text)} · <span class="addr">${esc(d.address)}</span></span></div>
+            <div class="bt-name"><b>${esc(d.name || t('Apparaat zonder naam'))}</b><span>${T(text)}${radio} · <span class="addr">${esc(d.address)}</span></span></div>
             ${S.ext || S.demo ? `<button type="button" class="xbtn" data-bt-edit="${esc(d.address)}">${T('Naam')}</button>` : ''}
             ${d.paired || d.connected ? (ask
                 ? `<span class="bt-ask">${T('Zeker weten?')} <button type="button" class="btn danger" data-bt-forget="${esc(d.address)}">${T('Ja, vergeet')}</button> <button type="button" class="btn" data-bt-cancel>${T('Nee')}</button></span>`

@@ -4,11 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository overview
 
-This is **HID Remapper** — a configurable USB dongle (RP2040/RP2350 or nRF52840) that remaps HID inputs (mouse, keyboard, gamepad). It has three main components:
+This is **HID Remapper** — a configurable USB dongle (RP2040/RP2350, nRF52840, or Pico 2 W) that remaps HID inputs (mouse, keyboard, gamepad). Main components:
 
 - `firmware/` — C++ firmware for RP2040/RP2350, built with CMake + pico-sdk
-- `firmware-bluetooth/` — C++ firmware for nRF52840, built with Zephyr/West
-- `config-tool-web-v2/` — **TechRemap**, a custom WebHID config UI (plain ES modules, no build step)
+- `firmware-bluetooth/` — C++ firmware for nRF52840 (BLE HID host), built with Zephyr/West
+- `firmware-pico2w/` — C++ firmware for Raspberry Pi Pico 2 W (classic Bluetooth HID host via BTstack)
+- `techremap/` — **TechRemap**, custom WebHID config UI (plain ES modules, no build step)
+- `config-tool-web-v2/` — earlier TechRemap iteration
 - `config-tool-web/` — Original upstream config tool (reference only, do not modify)
 - `config-tool/` — Python CLI alternative to the web tool
 
@@ -91,8 +93,20 @@ GitHub Actions (`.github/workflows/build-rp2040.yml`) build all variants automat
 
 ```bash
 docker run --rm -v $(pwd):/workdir/project -w /workdir/project/firmware-bluetooth \
-  nordicplayground/nrfconnect-sdk:v2.2-branch west build -b seeed_xiao_nrf52840
+ nordicplayground/nrfconnect-sdk:v2.2-branch west build -b seeed_xiao_nrf52840
 ```
+
+## Firmware build (Pico 2 W classic Bluetooth)
+
+Needs pico-sdk with `lib/btstack`, `lib/cyw43-driver`, and `lib/mbedtls` submodules, plus `firmware/tinyusb`.
+
+```bash
+cd firmware-pico2w && mkdir build && cd build
+cmake -DPICO_BOARD=pico2_w ..
+make techremap_pico2w
+```
+
+Board ID 11 in TechRemap. See `PICO2W-HANDOFF.md`, `TECHREMAP.md`, and `docs/BTSTACK-LICENSE.md`.
 
 ## Config JSON format
 

@@ -1,0 +1,54 @@
+#ifndef _TECHREMAP_BT_H_
+#define _TECHREMAP_BT_H_
+
+// TechRemap extensions for the Pico 2 W classic Bluetooth (BR/EDR) HID host.
+// Config commands match the nRF BLE build (see firmware/src/techremap_ext.h).
+//
+// Intentionally does not include btstack.h — TinyUSB and BTstack both define
+// hid_report_type_t and cannot share a translation unit.
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Same layout as BTstack's bd_addr_t (MSB first on the wire / in the stack).
+#ifndef BD_ADDR_LEN
+#define BD_ADDR_LEN 6
+typedef uint8_t bd_addr_t[BD_ADDR_LEN];
+#endif
+
+// Classic BR/EDR address type as reported to the app (tr_bt_device_t.addr_type).
+#define TECHREMAP_BT_ADDR_TYPE_BREDR 0x10
+
+#define TECHREMAP_BT_MAX_NAMES 16
+#define TECHREMAP_BT_PAIRING_BUTTON_GPIO 15
+
+// Called from main.cc.
+void techremap_bt_init(void);     // load TechRemap flash sector (LED, pins, names)
+void techremap_bt_start(void);    // after cyw43/BT up: apply LED strip if configured
+void techremap_bt_persist(void);  // when the remapper config is saved
+void techremap_bt_bonds_cleared(void);
+void techremap_bt_device_named(const bd_addr_t addr, const char* name, size_t len);
+
+void techremap_bt_gpio_masks(uint32_t in_mask, uint32_t out_mask);
+void techremap_bt_gpio_read(void);
+void techremap_bt_gpio_write(void);
+
+// Provided by bt_hid_host.cc (HID connection table).
+bool techremap_bt_pairing(void);
+void techremap_bt_rescan(void);
+bool techremap_bt_hid_ready_for_addr(const bd_addr_t addr);
+void techremap_bt_disconnect_addr(const bd_addr_t addr);
+
+typedef void (*techremap_bt_conn_cb_t)(const bd_addr_t addr, bool hid_ready, void* ctx);
+void techremap_bt_foreach_connected(techremap_bt_conn_cb_t cb, void* ctx);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

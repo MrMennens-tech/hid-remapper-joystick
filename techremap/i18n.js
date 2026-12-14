@@ -40,6 +40,11 @@ const EN = {
     'Een joystick of potmeter kan op de pinnen met een keuzelijst: zet die pin op Analoog. Sluit de potmeter aan op 3V3 en GND, en de middelste poot (de loper) op de pin. Twee analoge pinnen samen vormen een joystick: de eerste is X, de tweede Y.': 'A joystick or potentiometer can go on the pins that have a drop-down: set that pin to Analog. Connect the potentiometer to 3V3 and GND, and its middle leg (the wiper) to the pin. Two analog pins together make a joystick: the first is X, the second Y.',
     'Seeed XIAO nRF52840 (Bluetooth)': 'Seeed XIAO nRF52840 (Bluetooth)',
     'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.': 'Receives Bluetooth devices. Click the reset button twice quickly; a drive appears (XIAO-SENSE). Drag the file onto it.',
+    'Raspberry Pi Pico 2 W (Bluetooth)': 'Raspberry Pi Pico 2 W (Bluetooth)',
+    'Ontvangt classic Bluetooth-controllers (en kan later ook BLE). Houd BOOTSEL ingedrukt terwijl je steekt; er verschijnt een schijf RP2350. Sleep het bestand erop.':
+        'Receives classic Bluetooth controllers (BLE may come later). Hold BOOTSEL while plugging in; an RP2350 drive appears. Drag the file onto it.',
+    'classic': 'classic',
+    'BLE': 'BLE',
     // firmware download
     'Download': 'Download',
     'USB-poort zelf aansluiten: D+ op GP0, D- op GP1, 5V en GND.': 'Wire the USB port yourself: D+ to GP0, D- to GP1, 5V and GND.',

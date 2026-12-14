@@ -4,7 +4,9 @@ _(Please note this is experimental and hasn't been tested with a lot of devices.
 
 There's a special version of the remapper that takes inputs from Bluetooth devices and translates them to USB. It's different from most Bluetooth USB dongles in that from the computer's point of view it is a USB mouse/keyboard, so it requires no special drivers. The remapping functionality works as usual. You can connect multiple devices to it at the same time.
 
-**It only works with Bluetooth Low Energy devices, not Bluetooth Classic.** You can usually tell that a device uses Bluetooth LE if the documentation says it requires Bluetooth version 4 or 5, but some devices say they use Bluetooth 4 or 5 and still use Bluetooth Classic (which technically isn't wrong as Bluetooth Classic is still part of the newer spec).
+**The nRF52840 build only works with Bluetooth Low Energy devices, not Bluetooth Classic.** You can usually tell that a device uses Bluetooth LE if the documentation says it requires Bluetooth version 4 or 5, but some devices say they use Bluetooth 4 or 5 and still use Bluetooth Classic (which technically isn't wrong as Bluetooth Classic is still part of the newer spec).
+
+For **classic Bluetooth** controllers (for example many gamepads that show up under Windows `BTHENUM` with HID service class `1124`), use the **Raspberry Pi Pico 2 W** firmware in `firmware-pico2w/` (board ID 11 in TechRemap). That build uses BTstack’s HID host on the CYW43439. See `TECHREMAP.md` and `docs/BTSTACK-LICENSE.md`. Classic BT hardware testing is still early.
 
 ![HID Remapper Bluetooth](images/bluetooth.jpg)
 

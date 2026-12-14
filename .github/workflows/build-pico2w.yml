@@ -1,0 +1,37 @@
+name: build-pico2w
+on:
+  push:
+    paths:
+      - 'firmware-pico2w/**'
+      - 'firmware/src/**'
+      - 'firmware/pico-sdk/**'
+      - 'firmware/tinyusb/**'
+  workflow_call:
+  workflow_dispatch:
+defaults:
+  run:
+    shell: bash --noprofile --norc -x -e -o pipefail {0}
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install compiler, libraries and tools
+        run: |
+          sudo apt update
+          sudo apt install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
+      - name: Build Pico 2 W Bluetooth firmware
+        run: |
+          mkdir build
+          cd build
+          cmake -DPICO_BOARD=pico2_w ..
+          make -j$(nproc) techremap_pico2w
+          cd ..
+          mkdir artifacts
+          cp build/techremap_pico2w.uf2 artifacts/techremap_bt_pico2w.uf2
+        working-directory: ./firmware-pico2w
+      - uses: actions/upload-artifact@v4
+        with:
+          path: firmware-pico2w/artifacts/*

@@ -14,7 +14,7 @@ In addition to the remapping functionality, it can do polling rate overclocking 
 
 A separate [serial](SERIAL.md) version of the remapper takes inputs from a serial (RS-232) mouse and translates them to USB.
 
-There's also a [Bluetooth](BLUETOOTH.md) version that runs on nRF52840-based boards, which translates Bluetooth inputs to USB.
+There's also a [Bluetooth](BLUETOOTH.md) version that runs on nRF52840-based boards (BLE), which translates Bluetooth inputs to USB. Classic Bluetooth controllers need the separate Pico 2 W build in `firmware-pico2w/` (see `TECHREMAP.md`).
 
 ![HID Remapper](images/remapper1.jpg)
 

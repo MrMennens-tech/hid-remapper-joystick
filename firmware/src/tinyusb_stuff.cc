@@ -105,7 +105,11 @@ const uint8_t* configuration_descriptors[] = {
 char const* string_desc_arr[] = {
     (const char[]){ 0x09, 0x04 },  // 0: is supported language is English (0x0409)
     "Mennens.Tech",  // 1: Manufacturer
+#ifdef TECHREMAP_BLUETOOTH_PRODUCT
+    "MT Bluetooth Hub XXXX",  // 2: Product
+#else
     "MT Controller Hub XXXX",  // 2: Product
+#endif
 };
 
 // Invoked when received GET DEVICE DESCRIPTOR
