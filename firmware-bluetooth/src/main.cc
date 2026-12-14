@@ -116,6 +116,9 @@ static bool peers_only = true;
 static struct bt_le_conn_param* conn_param = BT_LE_CONN_PARAM(6, 6, 44, 400);
 
 static void activity_led_off_work_fn(struct k_work* work) {
+    if (techremap_ble_rgb_led()) {
+        return;
+    }
     gpio_pin_set_dt(&led0, false);
 }
 static K_WORK_DELAYABLE_DEFINE(activity_led_off_work, activity_led_off_work_fn);
@@ -135,6 +138,9 @@ static void led_work_fn(struct k_work* work);
 static K_WORK_DELAYABLE_DEFINE(led_work, led_work_fn);
 
 static void led_work_fn(struct k_work* work) {
+    if (techremap_ble_rgb_led()) {
+        return;  // techremap_ble.cc shows the status in the layer colour
+    }
     LedMode my_led_mode = (LedMode) atomic_get(&led_mode);
     switch (my_led_mode) {
         case LedMode::OFF:
@@ -490,8 +496,10 @@ static int8_t hogp_index(struct bt_hogp* hogp) {
 }
 
 static uint8_t hogp_notify_cb(struct bt_hogp* hogp, struct bt_hogp_rep_info* rep, uint8_t err, const uint8_t* data) {
-    k_work_reschedule(&activity_led_off_work, K_MSEC(50));  // XXX what if work_fn is currently running? it might turn the led off after we turn it on
-    gpio_pin_set_dt(&led0, true);
+    if (!techremap_ble_rgb_led()) {
+        k_work_reschedule(&activity_led_off_work, K_MSEC(50));  // XXX what if work_fn is currently running? it might turn the led off after we turn it on
+        gpio_pin_set_dt(&led0, true);
+    }
 
     if (!data) {
         return BT_GATT_ITER_STOP;
@@ -742,6 +750,9 @@ static void button_init() {
 }
 
 static void leds_init() {
+    if (techremap_ble_rgb_led()) {
+        return;  // the same pins are driven by PWM
+    }
     if (device_is_ready(led0.port)) {
         CHK(gpio_pin_configure_dt(&led0, GPIO_OUTPUT));
         gpio_pin_set_dt(&led0, false);
@@ -844,6 +855,7 @@ static struct settings_handler our_settings_handlers = {
 void do_persist_config(uint8_t* buffer) {
     LOG_INF("");
     CHK(settings_save_one("remapper/config", buffer, PERSISTED_CONFIG_SIZE));
+    techremap_ble_persist();
 }
 
 // https://github.com/adafruit/Adafruit_nRF52_Bootloader/blob/master/src/main.c#L116
@@ -906,6 +918,10 @@ bool techremap_ble_hid_ready(struct bt_conn* conn) {
     return bt_hogp_ready_check(&hogps[bt_conn_index(conn)]);
 }
 
+bool techremap_ble_pairing() {
+    return scanning && !peers_only;
+}
+
 void techremap_ble_rescan() {
     scan_stop();
     k_work_reschedule(&scan_start_work, K_MSEC(SCAN_DELAY_MS));
@@ -927,6 +943,7 @@ int main() {
     scan_init();
     parse_our_descriptor();
     set_mapping_from_config();
+    techremap_ble_start();
 
     k_work_reschedule(&scan_start_work, K_MSEC(SCAN_DELAY_MS));
 

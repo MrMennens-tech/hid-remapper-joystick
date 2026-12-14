@@ -35,6 +35,20 @@
 		};
 	};
 
+	/* TechRemap: the same three LEDs driven by PWM, for the layer colour */
+	pwmleds {
+		compatible = "pwm-leds";
+		pwm_led_red: pwm_led_0 {
+			pwms = <&pwm0 0 PWM_USEC(1000) PWM_POLARITY_INVERTED>;
+		};
+		pwm_led_green: pwm_led_1 {
+			pwms = <&pwm0 1 PWM_USEC(1000) PWM_POLARITY_INVERTED>;
+		};
+		pwm_led_blue: pwm_led_2 {
+			pwms = <&pwm0 2 PWM_USEC(1000) PWM_POLARITY_INVERTED>;
+		};
+	};
+
 	buttons {
 		compatible = "gpio-keys";
 		button0: button_0 {
@@ -48,11 +62,21 @@
 		led0 = &led0;
 		led1 = &led1;
 		sw0 = &button0;
+		techremap-led-red = &pwm_led_red;
+		techremap-led-green = &pwm_led_green;
+		techremap-led-blue = &pwm_led_blue;
 	};
 };
 
 &adc {
 	status = "okay";
+};
+
+&pwm0 {
+	status = "okay";
+	pinctrl-0 = <&pwm0_default>;
+	pinctrl-1 = <&pwm0_sleep>;
+	pinctrl-names = "default", "sleep";
 };
 
 &gpiote {

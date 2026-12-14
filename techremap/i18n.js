@@ -19,8 +19,9 @@ const EN = {
     'Het bordje zoekt nu naar nieuwe apparaten. Zet je apparaat in koppelmodus.': 'The board is now looking for new devices. Put your device in pairing mode.',
     '{name} is vergeten.': '{name} has been forgotten.',
     'Alle apparaten zijn vergeten.': 'All devices have been forgotten.',
-    'Op de Bluetooth-versie knippert het rode lampje bij elke invoer en laat het blauwe lampje zien of je apparaten verbonden zijn. Een kleur per laag komt in een volgende versie.':
-        'On the Bluetooth version the red light blinks on every input and the blue light shows whether your devices are connected. A colour per layer is coming in a later version.',
+    'Brandt in de laagkleur: er is een apparaat verbonden.': 'Steady in the layer colour: a device is connected.',
+    'Flitst één keer per seconde: nog niets verbonden, het bordje wacht op je apparaten.': 'Flashes once a second: nothing connected yet, the board is waiting for your devices.',
+    'Knippert snel wit: het bordje zoekt een nieuw apparaat om te koppelen.': 'Blinks white quickly: the board is looking for a new device to pair.',
     'Schakelaars op de pinnen van de Bluetooth-versie komen in een volgende versie.': 'Switches on the pins of the Bluetooth version are coming in a later version.',
     'Seeed XIAO nRF52840 (Bluetooth)': 'Seeed XIAO nRF52840 (Bluetooth)',
     'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.': 'Receives Bluetooth devices. Click the reset button twice quickly; a drive appears (XIAO-SENSE). Drag the file onto it.',

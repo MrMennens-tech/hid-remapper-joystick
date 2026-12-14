@@ -312,3 +312,10 @@ a.btn { text-decoration: none; display: inline-block; }
 .bt-ask { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-left: auto; font-size: 14px; }
 .bt-actions { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 14px 0 6px; }
 .btn.danger { background: var(--l3); border-color: var(--l3); color: #fff; }
+.led-legend { list-style: none; padding: 0; margin: 4px 0 16px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--text-2); }
+.led-legend li { display: flex; align-items: center; gap: 10px; }
+.led-legend .sw { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 1px solid var(--border-hi); }
+.led-legend .sw.blink { animation: led-flash 1s steps(1) infinite; }
+.led-legend .sw.fast { animation: led-flash 0.5s steps(1) infinite; }
+@keyframes led-flash { 0% { opacity: 1; } 15% { opacity: 0.15; } }
+@media (prefers-reduced-motion: reduce) { .led-legend .sw { animation: none !important; } }

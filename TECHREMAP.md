@@ -75,5 +75,12 @@ Supported board so far: Seeed XIAO nRF52840 (`TECHREMAP_BOARD_ID` 8).
   clearing all bonds) removes its name.
 - Pairing a new device and forgetting all of them use upstream's
   `PAIR_NEW_DEVICE` (12) and `CLEAR_BONDS` (13).
-- `TR_GET_INFO` reports no LED and no GPIO pins yet; `TR_SET_LED` and the pin
-  names are accepted but only kept in RAM.
+- LED: on the XIAO the onboard RGB LED is driven by PWM (`pwmleds` in the
+  board's dts, aliases `techremap-led-red/green/blue`) and shows the active
+  layer's colour, scaled by `brightness`. Steady = a device is connected; one
+  short flash a second = nothing connected yet; fast white blinking = looking
+  for a new device to pair. The upstream red activity / blue status LEDs are
+  off on boards with these aliases. No LED strip yet.
+- `TR_SET_LED` applies at once; the LED settings and pin names are stored in
+  the settings store (`trext/led`, `trext/pins`) when the config is saved.
+- `TR_GET_INFO` reports no GPIO pins yet.

@@ -1,7 +1,7 @@
 // TechRemap config commands for the Bluetooth firmware: the board info, the
-// list of paired devices (with the names they report) and forgetting one.
-// LED and pin-name settings are accepted and kept in RAM so the app works
-// as usual; this build does not drive an LED strip or read GPIO pins yet.
+// list of paired devices (with the names they report) and forgetting one,
+// and the layer colour on the board's RGB LED (where the board has one).
+// Pin names are stored, but this build does not read GPIO pins yet.
 
 #include "techremap_ble.h"
 
@@ -11,10 +11,12 @@
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/bluetooth/uuid.h>
+#include <zephyr/drivers/pwm.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/settings/settings.h>
 
+#include "remapper.h"
 #include "techremap_ext.h"
 
 LOG_MODULE_REGISTER(techremap, LOG_LEVEL_INF);
@@ -204,10 +206,6 @@ void techremap_ble_bonds_cleared() {
     k_mutex_unlock(&names_mutex);
 }
 
-void techremap_ble_init() {
-    settings_register(&names_settings);
-}
-
 // ── the device list ─────────────────────────────────────────────────────────
 
 struct list_entry_t {
@@ -281,7 +279,7 @@ static void fill_device(uint8_t index, tr_bt_device_t* out) {
     k_mutex_unlock(&names_mutex);
 }
 
-// ── LED and pin names: kept so the app can read back what it wrote ──────────
+// ── LED settings and pin names, stored in the settings store ────────────────
 
 static tr_led_t led = {
     .brightness = 64,
@@ -292,6 +290,114 @@ static tr_led_t led = {
 };
 static char pin_names[TECHREMAP_NPINS][TECHREMAP_PIN_NAME_LEN] = {};
 static uint8_t requested_pin = 0;
+static tr_led_t saved_led;
+static char saved_pin_names[TECHREMAP_NPINS][TECHREMAP_PIN_NAME_LEN];
+
+static int ext_settings_set(const char* key, size_t len, settings_read_cb read_cb, void* cb_arg) {
+    if (!strcmp(key, "led") && (len == sizeof(led))) {
+        tr_led_t tmp;
+        if (read_cb(cb_arg, &tmp, sizeof(tmp)) == sizeof(tmp)) {
+            led = tmp;
+        }
+    } else if (!strcmp(key, "pins") && (len == sizeof(pin_names))) {
+        read_cb(cb_arg, pin_names, sizeof(pin_names));
+    }
+    memcpy(&saved_led, &led, sizeof(led));
+    memcpy(saved_pin_names, pin_names, sizeof(pin_names));
+    return 0;
+}
+
+static struct settings_handler ext_settings = {
+    .name = "trext",
+    .h_set = ext_settings_set,
+};
+
+void techremap_ble_persist() {
+    if (memcmp(&saved_led, &led, sizeof(led))) {
+        if (!settings_save_one("trext/led", &led, sizeof(led))) {
+            memcpy(&saved_led, &led, sizeof(led));
+        }
+    }
+    if (memcmp(saved_pin_names, pin_names, sizeof(pin_names))) {
+        if (!settings_save_one("trext/pins", pin_names, sizeof(pin_names))) {
+            memcpy(saved_pin_names, pin_names, sizeof(pin_names));
+        }
+    }
+}
+
+// ── the RGB LED: layer colour, plus what Bluetooth is doing ─────────────────
+//
+//   steady layer colour          at least one device connected
+//   layer colour, short flash    nothing connected, waiting for paired devices
+//     once a second
+//   white, blinking fast         looking for a new device to pair
+
+#if DT_NODE_EXISTS(DT_ALIAS(techremap_led_red))
+#define TECHREMAP_RGB_LED 1
+static const struct pwm_dt_spec rgb[3] = {
+    PWM_DT_SPEC_GET(DT_ALIAS(techremap_led_red)),
+    PWM_DT_SPEC_GET(DT_ALIAS(techremap_led_green)),
+    PWM_DT_SPEC_GET(DT_ALIAS(techremap_led_blue)),
+};
+static uint32_t rgb_shown = 0xFFFFFFFF;
+
+static void count_cb(struct bt_conn* conn, void* data) {
+    struct bt_conn_info info;
+    if (!bt_conn_get_info(conn, &info) && (info.state == BT_CONN_STATE_CONNECTED)) {
+        (*(int*) data)++;
+    }
+}
+
+static uint32_t scale(uint32_t color) {
+    uint32_t out = 0;
+    for (int shift = 0; shift <= 16; shift += 8) {
+        out |= ((((color >> shift) & 0xFF) * led.brightness / 255) << shift);
+    }
+    return out;
+}
+
+static void rgb_work_fn(struct k_work* work);
+static K_WORK_DELAYABLE_DEFINE(rgb_work, rgb_work_fn);
+
+static void rgb_work_fn(struct k_work* work) {
+    uint8_t mask = get_layer_state_mask();
+    int layer = 0;
+    for (int i = 0; i < 4; i++) {
+        if (mask & (1u << i)) {
+            layer = i;
+            break;
+        }
+    }
+    int conns = 0;
+    bt_conn_foreach(BT_CONN_TYPE_LE, count_cb, &conns);
+    uint32_t ms = k_uptime_get_32();
+    uint32_t color;
+    if (techremap_ble_pairing()) {
+        color = ((ms % 500) < 250) ? 0xFFFFFF : 0;
+    } else if (conns == 0) {
+        color = ((ms % 1000) < 120) ? led.layer_colors[layer] : 0;
+    } else {
+        color = led.layer_colors[layer];
+    }
+    color = scale(color);
+    if (color != rgb_shown) {
+        rgb_shown = color;
+        for (int i = 0; i < 3; i++) {
+            uint32_t v = (color >> (16 - 8 * i)) & 0xFF;
+            pwm_set_pulse_dt(&rgb[i], (uint32_t) ((uint64_t) rgb[i].period * v / 255));
+        }
+    }
+    k_work_reschedule(&rgb_work, K_MSEC(40));
+}
+
+bool techremap_ble_rgb_led() {
+    return true;
+}
+#else
+bool techremap_ble_rgb_led() {
+    return false;
+}
+#endif
 
 // ── config command hooks (called from config.cc) ────────────────────────────
 
@@ -368,4 +474,23 @@ bool techremap_ext_handle_get(ConfigCommand command, uint8_t* reply) {
         default:
             return false;
     }
+}
+
+// ── start-up ──────────────────────────────────────────────────────────────
+
+void techremap_ble_init() {
+    settings_register(&names_settings);
+    settings_register(&ext_settings);
+}
+
+void techremap_ble_start() {
+#ifdef TECHREMAP_RGB_LED
+    for (int i = 0; i < 3; i++) {
+        if (!device_is_ready(rgb[i].dev)) {
+            LOG_ERR("PWM for the LED is not ready");
+            return;
+        }
+    }
+    k_work_reschedule(&rgb_work, K_NO_WAIT);
+#endif
 }

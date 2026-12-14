@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=5';
-import * as M from './model.js?v=5';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=5';
-import { t, tKey, setLang, lang } from './i18n.js?v=5';
+import * as Dev from './device.js?v=6';
+import * as M from './model.js?v=6';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=6';
+import { t, tKey, setLang, lang } from './i18n.js?v=6';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840' };
@@ -322,9 +322,12 @@ function applyLayerColors() {
 function renderLed() {
     const card = $('led-card');
     if (!S.ext) { card.innerHTML = needsExt('Lampjes'); return; }
-    if (isBtBoard()) { card.innerHTML = `<h3>${esc(t('Lampjes'))}</h3><p class="sub">${esc(t('Op de Bluetooth-versie knippert het rode lampje bij elke invoer en laat het blauwe lampje zien of je apparaten verbonden zijn. Een kleur per laag komt in een volgende versie.'))}</p>`; return; }
     const led = S.ext.led;
-    card.innerHTML = `<h3>${esc(t('Lampjes'))}</h3><p class="sub">${esc(t('De lamp op het bordje toont in welke laag je zit. Wijzigingen zie je meteen; ze blijven pas bewaard na “Opslaan op bordje”.'))}</p>` +
+    const btInfo = isBtBoard() ? `<ul class="led-legend">
+        <li><span class="sw" style="background:${led.colors[0]}"></span>${esc(t('Brandt in de laagkleur: er is een apparaat verbonden.'))}</li>
+        <li><span class="sw blink" style="background:${led.colors[0]}"></span>${esc(t('Flitst één keer per seconde: nog niets verbonden, het bordje wacht op je apparaten.'))}</li>
+        <li><span class="sw fast" style="background:#fff"></span>${esc(t('Knippert snel wit: het bordje zoekt een nieuw apparaat om te koppelen.'))}</li></ul>` : '';
+    card.innerHTML = `<h3>${esc(t('Lampjes'))}</h3><p class="sub">${esc(t('De lamp op het bordje toont in welke laag je zit. Wijzigingen zie je meteen; ze blijven pas bewaard na “Opslaan op bordje”.'))}</p>` + btInfo +
         led.colors.map((c, i) => `<div class="field"><label for="col${i}">${esc(t('Kleur laag {n}', { n: i + 1 }))}</label><input type="color" id="col${i}" data-color="${i}" value="${c}"></div>`).join('') +
         `<div class="field"><label for="bright">${esc(t('Helderheid'))}</label><div class="inline"><input type="range" id="bright" min="0" max="255" value="${led.brightness}"><span id="bright-val">${Math.round(led.brightness / 2.55)}%</span></div></div>`;
 }
@@ -594,6 +597,7 @@ function startDemo() {
     S.demo = true; S.connected = false; S.dirty = false;
     // "#bt" in the address shows the demo as the Bluetooth version
     S.bt = location.hash === '#bt';
+    if (S.bt) Object.assign(S.ext, { board: 8, onboardLedPin: null, maxStripLeds: 0, boardPins: [], usablePins: [], pinNames: {} });
     S.btDevices = S.bt ? DEMO_BT.map(d => ({ ...d })) : null; S.btForget = null;
     const sims = [['0xfff40002', 0], ['0xfff40003', 0], ['0xfff40004', 0], ['0x00090001', 0], ['0xfff90003', 0], ['0x00010030', 1], ['0x00010032', 1]];
     S.sims = sims;
