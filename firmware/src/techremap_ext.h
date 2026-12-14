@@ -77,6 +77,14 @@ struct __attribute__((packed)) tr_bt_forget_t {
     uint8_t addr[6];
 };
 
+// Bluetooth build: TR_BT_SET_NAME gives a device a name of your own (shown in
+// the list instead of the name the device reports). An empty name undoes that.
+struct __attribute__((packed)) tr_bt_set_name_t {
+    uint8_t addr_type;
+    uint8_t addr[6];
+    char name[TECHREMAP_BT_NAME_LEN];
+};
+
 // Read the stored settings. Must run before the GPIO pins are set up,
 // because the LED strip takes its pin away from the GPIO pool.
 void techremap_ext_load(const uint8_t* flash_sector, uint32_t board_pins_mask);

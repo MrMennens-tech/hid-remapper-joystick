@@ -65,13 +65,16 @@ Supported board so far: Seeed XIAO nRF52840 (`TECHREMAP_BOARD_ID` 8).
 |---|---|---|
 | `TR_BT_GET_DEVICE` | 69 | `uint32 index`; reply: `tr_bt_device_t` |
 | `TR_BT_FORGET` | 70 | `tr_bt_forget_t` (address type + address) |
+| `TR_BT_SET_NAME` | 71 | `tr_bt_set_name_t` (address + a name of your own; empty undoes it) |
 
 - The list holds every paired device plus any device that is connected but
   not paired yet, with flags for connected / paired / inputs coming in.
   Asking for index 0 takes a fresh snapshot; `count` says how many follow.
 - After a device's HID service is ready, the firmware reads its GAP Device
-  Name and remembers it per address in the settings store (`trname/...`), so
-  the name also shows while the device is off. Forgetting a device (or
+  Name (retrying a few times; while pairing it also takes the name from the
+  advertisement) and remembers it per address in the settings store (`trname/...`), so
+  the name also shows while the device is off. A name typed in the app is
+  kept instead of the device's own. Forgetting a device (or
   clearing all bonds) removes its name.
 - Pairing a new device and forgetting all of them use upstream's
   `PAIR_NEW_DEVICE` (12) and `CLEAR_BONDS` (13).

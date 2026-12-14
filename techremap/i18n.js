@@ -3,6 +3,9 @@
 
 const EN = {
     // Bluetooth
+    'Naam': 'Name', 'Bewaar': 'Save', 'bijv. Knop links': 'e.g. Left button', 'Naam voor dit apparaat': 'Name for this device',
+    'Laat leeg om de eigen naam van het apparaat te gebruiken.': 'Leave empty to use the device’s own name.',
+    'Naam bewaard.': 'Name saved.', 'Het apparaat krijgt weer zijn eigen naam.': 'The device gets its own name back.',
     'Bluetooth': 'Bluetooth',
     'Bluetooth-apparaten': 'Bluetooth devices',
     'Deze apparaten zijn aan het bordje gekoppeld. Gekoppelde apparaten maken vanzelf weer verbinding als ze aan gaan.': 'These devices are paired with the board. Paired devices reconnect by themselves when they are switched on.',

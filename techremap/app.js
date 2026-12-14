@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=6';
-import * as M from './model.js?v=6';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=6';
-import { t, tKey, setLang, lang } from './i18n.js?v=6';
+import * as Dev from './device.js?v=7';
+import * as M from './model.js?v=7';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=7';
+import { t, tKey, setLang, lang } from './i18n.js?v=7';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840' };
@@ -18,6 +18,7 @@ const S = {
     bt: false,           // the Bluetooth version of the firmware
     btDevices: null,     // its paired devices, null if the firmware cannot list them
     btForget: null,      // address waiting for "Zeker weten?" ('*' = all)
+    btEdit: null,        // address whose name is being typed
     tab: 'remap', shown: -1, selected: null,
     listen: null,        // { id, layer }: waiting for a press for this control
     listenSwitch: null,  // { type, from, to }: waiting for a press for a layer switch
@@ -420,8 +421,13 @@ function renderBt() {
         const state = d.ready ? 'on' : d.connected ? 'busy' : 'off';
         const text = d.ready ? 'Verbonden' : d.connected ? (d.paired ? 'Bezig met verbinden…' : 'Bezig met koppelen…') : 'Niet verbonden';
         const ask = S.btForget === d.address;
+        if (S.btEdit === d.address) return `<div class="bt-dev ${state}"><span class="lamp" aria-hidden="true"></span>
+            <div class="bt-name"><input type="text" id="bt-name-input" maxlength="18" value="${esc(d.name)}" placeholder="${T('bijv. Knop links')}" aria-label="${T('Naam voor dit apparaat')}">
+            <span>${T('Laat leeg om de eigen naam van het apparaat te gebruiken.')}</span></div>
+            <span class="bt-ask"><button type="button" class="btn primary" data-bt-save="${esc(d.address)}">${T('Bewaar')}</button> <button type="button" class="btn" data-bt-cancel>${T('Annuleer')}</button></span></div>`;
         return `<div class="bt-dev ${state}"><span class="lamp" aria-hidden="true"></span>
             <div class="bt-name"><b>${esc(d.name || t('Apparaat zonder naam'))}</b><span>${T(text)} · <span class="addr">${esc(d.address)}</span></span></div>
+            ${S.ext || S.demo ? `<button type="button" class="xbtn" data-bt-edit="${esc(d.address)}">${T('Naam')}</button>` : ''}
             ${d.paired || d.connected ? (ask
                 ? `<span class="bt-ask">${T('Zeker weten?')} <button type="button" class="btn danger" data-bt-forget="${esc(d.address)}">${T('Ja, vergeet')}</button> <button type="button" class="btn" data-bt-cancel>${T('Nee')}</button></span>`
                 : `<button type="button" class="xbtn" data-bt-ask="${esc(d.address)}">${T('Vergeet')}</button>`) : ''}</div>`;
@@ -451,12 +457,23 @@ async function refreshBt() {
         if (list === undefined) return;   // board busy, try again next time
         const was = JSON.stringify(S.btDevices);
         S.btDevices = list || [];
-        if (S.tab === 'bt' && JSON.stringify(S.btDevices) !== was) renderBt();
+        if (S.tab === 'bt' && !S.btEdit && JSON.stringify(S.btDevices) !== was) renderBt();
     } finally { btLoading = false; }
 }
 function btAction(promise, ok) {
     S.btForget = null;
     promise.then(() => { if (ok) toast(ok); setTimeout(refreshBt, 500); }).catch(e => toast(String(e.message || e), true));
+}
+function saveBtName(address) {
+    const d = (S.btDevices || []).find(x => x.address === address);
+    const input = $('bt-name-input');
+    if (!d || !input) return;
+    const name = input.value.trim();
+    S.btEdit = null;
+    if (S.demo) { d.name = name; render(); return; }
+    d.name = name || d.name;   // shown right away; the list refresh brings the stored name
+    render();
+    btAction(Dev.setBtName(d, name), name ? t('Naam bewaard.') : t('Het apparaat krijgt weer zijn eigen naam.'));
 }
 const DEMO_BT = [
     { name: 'Xbox Adaptive Joystick', address: 'C4:6A:12:9B:30:01', connected: true, paired: true, ready: true },
@@ -675,7 +692,14 @@ function onClick(e) {
     }
     else if ((el = q('[data-bt-ask]'))) { S.btForget = el.dataset.btAsk; }
     else if (q('#bt-ask-all')) { S.btForget = '*'; }
-    else if (q('[data-bt-cancel]')) { S.btForget = null; }
+    else if (q('[data-bt-cancel]')) { S.btForget = null; S.btEdit = null; }
+    else if ((el = q('[data-bt-edit]'))) {
+        S.btEdit = el.dataset.btEdit; S.btForget = null;
+        render();
+        const input = $('bt-name-input'); if (input) { input.focus(); input.select(); }
+        return;
+    }
+    else if ((el = q('[data-bt-save]'))) { saveBtName(el.dataset.btSave); return; }
     else if ((el = q('[data-bt-forget]'))) {
         const d = (S.btDevices || []).find(x => x.address === el.dataset.btForget);
         if (S.demo) { S.btDevices = S.btDevices.filter(x => x !== d); S.btForget = null; }
@@ -808,6 +832,11 @@ export function init() {
     document.addEventListener('input', onInputEvent);
     document.addEventListener('change', onChange);
     document.addEventListener('keydown', e => {
+        if (e.target && e.target.id === 'bt-name-input') {
+            if (e.key === 'Enter') { e.preventDefault(); saveBtName(S.btEdit); }
+            if (e.key === 'Escape') { S.btEdit = null; render(); }
+            return;
+        }
         if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.pad-hit')) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
     });
     document.addEventListener('visibilitychange', () => { syncMonitor(); syncBtPoll(); });

@@ -30,8 +30,15 @@ LOG_MODULE_REGISTER(techremap, LOG_LEVEL_INF);
 struct name_entry_t {
     bool used;
     bool dirty;
+    bool custom;  // typed in the app; the device's own name doesn't replace it
     bt_addr_le_t addr;
     char name[TECHREMAP_BT_NAME_LEN];
+};
+
+// stored value: the name, then one byte: 1 = custom
+struct name_value_t {
+    char name[TECHREMAP_BT_NAME_LEN];
+    uint8_t custom;
 };
 
 static name_entry_t names[CONFIG_BT_MAX_PAIRED];
@@ -82,15 +89,16 @@ static int names_settings_set(const char* key, size_t len, settings_read_cb read
     if (!parse_key(key, &addr)) {
         return -EINVAL;
     }
-    char buf[TECHREMAP_BT_NAME_LEN] = {};
-    int n = read_cb(cb_arg, buf, MIN(len, sizeof(buf)));
+    name_value_t v = {};
+    int n = read_cb(cb_arg, &v, MIN(len, sizeof(v)));
     if (n < 0) {
         return n;
     }
     k_mutex_lock(&names_mutex, K_FOREVER);
     name_entry_t* e = find_name(&addr, true);
     if (e != NULL) {
-        memcpy(e->name, buf, sizeof(e->name));
+        memcpy(e->name, v.name, sizeof(e->name));
+        e->custom = (v.custom == 1);
     }
     k_mutex_unlock(&names_mutex);
     return 0;
@@ -109,7 +117,10 @@ static void save_names_work_fn(struct k_work* work) {
         if (e.used && e.dirty) {
             e.dirty = false;
             addr_key(&e.addr, key, sizeof(key));
-            settings_save_one(key, e.name, sizeof(e.name));
+            name_value_t v = {};
+            memcpy(v.name, e.name, sizeof(v.name));
+            v.custom = e.custom ? 1 : 0;
+            settings_save_one(key, &v, sizeof(v));
         }
     }
     k_mutex_unlock(&names_mutex);
@@ -134,62 +145,131 @@ struct name_read_t {
     struct bt_gatt_read_params params;
     struct bt_uuid_16 uuid;
     bt_addr_le_t addr;
-    char buf[TECHREMAP_BT_NAME_LEN];
-    uint8_t len;
+    bool pending;
+    bool done;
+    uint8_t attempts;
 };
 static name_read_t name_reads[CONFIG_BT_MAX_CONN];
 
-static uint8_t name_read_cb(struct bt_conn* conn, uint8_t err, struct bt_gatt_read_params* params, const void* data, uint16_t length) {
-    name_read_t* r = CONTAINER_OF(params, name_read_t, params);
-    if (err) {
-        LOG_INF("device name read failed (%u)", err);
-        return BT_GATT_ITER_STOP;
-    }
-    if (data != NULL) {
-        uint16_t n = MIN(length, (uint16_t) (sizeof(r->buf) - r->len));
-        memcpy(r->buf + r->len, data, n);
-        r->len += n;
-        return BT_GATT_ITER_CONTINUE;
-    }
-    // done
-    if (r->len == 0) {
-        return BT_GATT_ITER_STOP;
-    }
-    // don't cut a UTF-8 character in half
-    uint8_t len = r->len;
-    if ((len == sizeof(r->buf)) && (r->buf[len - 1] & 0x80)) {
-        while ((len > 0) && ((r->buf[len - 1] & 0xC0) == 0x80)) {
-            len--;
-        }
-        if (len > 0) {
-            len--;
+// Remember a name the device reports about itself (unless one was typed in the app).
+static void device_named(const bt_addr_le_t* addr, const char* name, size_t len) {
+    if (len > TECHREMAP_BT_NAME_LEN) {
+        len = TECHREMAP_BT_NAME_LEN;
+        // don't cut a UTF-8 character in half
+        if (name[len - 1] & 0x80) {
+            while ((len > 0) && ((name[len - 1] & 0xC0) == 0x80)) {
+                len--;
+            }
+            if (len > 0) {
+                len--;
+            }
         }
     }
+    if (len == 0) {
+        return;
+    }
+    char buf[TECHREMAP_BT_NAME_LEN] = {};
+    memcpy(buf, name, len);
     k_mutex_lock(&names_mutex, K_FOREVER);
-    name_entry_t* e = find_name(&r->addr, true);
-    if ((e != NULL) && ((memcmp(e->name, r->buf, len) != 0) || ((len < sizeof(e->name)) && (e->name[len] != 0)))) {
-        memset(e->name, 0, sizeof(e->name));
-        memcpy(e->name, r->buf, len);
+    name_entry_t* e = find_name(addr, true);
+    if ((e != NULL) && !e->custom && memcmp(e->name, buf, sizeof(buf))) {
+        memcpy(e->name, buf, sizeof(buf));
         e->dirty = true;
         k_work_submit(&save_names_work);
     }
     k_mutex_unlock(&names_mutex);
+}
+
+static void name_retry_work_fn(struct k_work* work);
+static K_WORK_DELAYABLE_DEFINE(name_retry_work, name_retry_work_fn);
+
+static uint8_t name_read_cb(struct bt_conn* conn, uint8_t err, struct bt_gatt_read_params* params, const void* data, uint16_t length) {
+    name_read_t* r = CONTAINER_OF(params, name_read_t, params);
+    r->pending = false;
+    if (err || (data == NULL)) {
+        LOG_INF("device name read: err %u", err);
+        return BT_GATT_ITER_STOP;
+    }
+    // The name is a single attribute: take it and stop. (Asking for more makes
+    // the device answer "attribute not found", which arrives here as an error.)
+    r->done = true;
+    device_named(&r->addr, (const char*) data, length);
     return BT_GATT_ITER_STOP;
 }
 
-void techremap_ble_connected(struct bt_conn* conn) {
+static void start_name_read(struct bt_conn* conn) {
     name_read_t* r = &name_reads[bt_conn_index(conn)];
-    memset(r, 0, sizeof(*r));
+    if (r->pending || r->done) {
+        return;
+    }
     bt_addr_le_copy(&r->addr, bt_conn_get_dst(conn));
     r->uuid = (struct bt_uuid_16) BT_UUID_INIT_16(BT_UUID_GAP_DEVICE_NAME_VAL);
+    memset(&r->params, 0, sizeof(r->params));
     r->params.func = name_read_cb;
     r->params.handle_count = 0;
     r->params.by_uuid.start_handle = BT_ATT_FIRST_ATTRIBUTE_HANDLE;
     r->params.by_uuid.end_handle = BT_ATT_LAST_ATTRIBUTE_HANDLE;
     r->params.by_uuid.uuid = &r->uuid.uuid;
-    int err = bt_gatt_read(conn, &r->params);
-    if (err) {
-        LOG_INF("bt_gatt_read returned %d", err);
+    r->attempts++;
+    if (bt_gatt_read(conn, &r->params) == 0) {
+        r->pending = true;
+    }
+}
+
+// Right after connecting the device is busy answering the HID setup; try again
+// a few times until the name came in.
+static void name_retry_cb(struct bt_conn* conn, void* data) {
+    struct bt_conn_info info;
+    if (bt_conn_get_info(conn, &info) || (info.state != BT_CONN_STATE_CONNECTED)) {
+        return;
+    }
+    name_read_t* r = &name_reads[bt_conn_index(conn)];
+    if (!r->done && !r->pending && (r->attempts < 5)) {
+        start_name_read(conn);
+        *(bool*) data = true;
+    }
+}
+
+static void name_retry_work_fn(struct k_work* work) {
+    bool again = false;
+    bt_conn_foreach(BT_CONN_TYPE_LE, name_retry_cb, &again);
+    if (again) {
+        k_work_reschedule(&name_retry_work, K_SECONDS(2));
+    }
+}
+
+void techremap_ble_connected(struct bt_conn* conn) {
+    name_read_t* r = &name_reads[bt_conn_index(conn)];
+    memset(r, 0, sizeof(*r));
+    start_name_read(conn);
+    k_work_reschedule(&name_retry_work, K_SECONDS(2));
+}
+
+// While looking for new devices: take the name a device sends in its advertisement.
+void techremap_ble_advertised(const bt_addr_le_t* addr, const struct net_buf_simple* ad) {
+    const uint8_t* p = ad->data;
+    size_t left = ad->len;
+    const uint8_t* shortened = NULL;
+    size_t shortened_len = 0;
+    while (left >= 2) {
+        uint8_t field_len = p[0];
+        if ((field_len == 0) || (field_len + 1u > left)) {
+            break;
+        }
+        uint8_t type = p[1];
+        if (type == BT_DATA_NAME_COMPLETE) {
+            device_named(addr, (const char*) p + 2, field_len - 1);
+            return;
+        }
+        if (type == BT_DATA_NAME_SHORTENED) {
+            shortened = p + 2;
+            shortened_len = field_len - 1;
+        }
+        p += field_len + 1;
+        left -= field_len + 1;
+    }
+    if (shortened != NULL) {
+        device_named(addr, (const char*) shortened, shortened_len);
     }
 }
 
@@ -425,6 +505,30 @@ bool techremap_ext_handle_set(const set_feature_t* request) {
                 build_list();  // a fresh snapshot each time the app starts reading the list
             }
             return true;
+        case ConfigCommand::TR_BT_SET_NAME: {
+            const tr_bt_set_name_t* in = (const tr_bt_set_name_t*) request->data;
+            bt_addr_le_t addr;
+            addr.type = in->addr_type;
+            memcpy(addr.a.val, in->addr, 6);
+            k_mutex_lock(&names_mutex, K_FOREVER);
+            name_entry_t* e = find_name(&addr, true);
+            if (e != NULL) {
+                memcpy(e->name, in->name, sizeof(e->name));
+                // an empty name gives the device its own name back (next time it connects)
+                e->custom = (in->name[0] != 0);
+                e->dirty = true;
+                k_work_submit(&save_names_work);
+            }
+            k_mutex_unlock(&names_mutex);
+            for (auto& r : name_reads) {
+                if (bt_addr_le_eq(&r.addr, &addr)) {
+                    r.done = false;
+                    r.attempts = 0;
+                }
+            }
+            k_work_reschedule(&name_retry_work, K_MSEC(100));
+            return true;
+        }
         case ConfigCommand::TR_BT_FORGET: {
             const tr_bt_forget_t* in = (const tr_bt_forget_t*) request->data;
             bt_addr_le_t addr;
@@ -470,6 +574,7 @@ bool techremap_ext_handle_get(ConfigCommand command, uint8_t* reply) {
             fill_device(requested_index, (tr_bt_device_t*) reply);
             return true;
         case ConfigCommand::TR_BT_FORGET:
+        case ConfigCommand::TR_BT_SET_NAME:
             return true;
         default:
             return false;

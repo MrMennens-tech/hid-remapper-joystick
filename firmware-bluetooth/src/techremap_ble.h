@@ -13,6 +13,7 @@
 void techremap_ble_init();                            // after settings_subsys_init(), before settings_load()
 void techremap_ble_connected(struct bt_conn* conn);   // HID service ready: fetch the device's name
 void techremap_ble_bonds_cleared();
+void techremap_ble_advertised(const bt_addr_le_t* addr, const struct net_buf_simple* ad);  // while pairing
 void techremap_ble_start();                           // after settings_load(): starts the LED
 void techremap_ble_persist();                         // when the config is saved
 bool techremap_ble_rgb_led();                         // true: the LED pins belong to us, not to main.cc

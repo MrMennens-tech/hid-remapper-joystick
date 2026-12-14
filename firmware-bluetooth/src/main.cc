@@ -307,6 +307,7 @@ static void scan_filter_match(struct bt_scan_device_info* device_info, struct bt
     bt_addr_le_to_str(device_info->recv_info->addr, addr, sizeof(addr));
 
     LOG_INF("%s address: %s connectable: %s", __func__, addr, connectable ? "yes" : "no");
+    techremap_ble_advertised(device_info->recv_info->addr, device_info->adv_data);
 }
 
 static void scan_connecting_error(struct bt_scan_device_info* device_info) {

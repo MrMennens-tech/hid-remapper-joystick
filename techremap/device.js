@@ -56,6 +56,7 @@ const TR_SET_PIN_NAME     = 67;
 const TR_GET_PIN_NAME     = 68;
 const TR_BT_GET_DEVICE    = 69;
 const TR_BT_FORGET        = 70;
+const TR_BT_SET_NAME      = 71;
 const TR_BT_NAME_LEN      = 18;
 const TR_NO_PIN           = 0xFF;
 const TR_NAME_LEN         = 16;
@@ -537,15 +538,15 @@ function maskToPins(mask) {
 }
 
 // UTF-8 bytes of a name, cut at a character boundary so it fits the firmware's field.
-export function pinNameBytes(name) {
+export function pinNameBytes(name, size = TR_NAME_LEN) {
     const encoder = new TextEncoder();
     let out = [];
     for (const ch of name) {
         const b = Array.from(encoder.encode(ch));
-        if (out.length + b.length > TR_NAME_LEN) break;
+        if (out.length + b.length > size) break;
         out = out.concat(b);
     }
-    while (out.length < TR_NAME_LEN) out.push(0);
+    while (out.length < size) out.push(0);
     return out;
 }
 
@@ -607,6 +608,13 @@ export async function loadBtDevices() {
 export async function forgetBtDevice(d) {
     if (!device || busy) throw new Error('Device is busy.');
     await sendFeatureCommand(TR_BT_FORGET, [[UINT8, d.addrType], ...d.addr.map(b => [UINT8, b])]);
+}
+
+// A name of your own for a paired device; '' gives it its own name back.
+export async function setBtName(d, name) {
+    if (!device || busy) throw new Error('Device is busy.');
+    await sendFeatureCommand(TR_BT_SET_NAME, [[UINT8, d.addrType], ...d.addr.map(b => [UINT8, b]),
+        ...pinNameBytes(name, TR_BT_NAME_LEN).map(b => [UINT8, b])]);
 }
 
 // Also what a short press on the board's button does.
