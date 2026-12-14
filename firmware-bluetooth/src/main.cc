@@ -514,10 +514,18 @@ static uint8_t hogp_notify_cb(struct bt_hogp* hogp, struct bt_hogp_rep_info* rep
 
     static struct report_type buf;
     buf.interface = hogp_index(hogp) << 8;
-    buf.len = bt_hogp_rep_size(rep) + 1;
-    buf.data[0] = bt_hogp_rep_id(rep);
-
-    memcpy(buf.data + 1, data, buf.len);
+    uint8_t rep_id = bt_hogp_rep_id(rep);
+    size_t rep_size = MIN(bt_hogp_rep_size(rep), sizeof(buf.data) - 1);
+    if (rep_id == 0) {
+        // TechRemap: a device without report IDs (its descriptor has none, so
+        // the parser expects none); prepending a 0 shifted every field by a byte
+        buf.len = rep_size;
+        memcpy(buf.data, data, rep_size);
+    } else {
+        buf.len = rep_size + 1;
+        buf.data[0] = rep_id;
+        memcpy(buf.data + 1, data, rep_size);
+    }
     if (k_msgq_put(&report_q, &buf, K_NO_WAIT)) {
         //        printk("error in k_msg_put(report_q\n");
     }

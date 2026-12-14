@@ -1633,20 +1633,62 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
     }
 }
 
-inline void monitor_read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx, uint8_t hub_port) {
+#ifdef TECHREMAP_EXT
+// TechRemap: remember which array inputs (keyboard keys and the like) the
+// monitor last saw pressed, so it can report their release (value 0) too.
+struct monitor_range_pressed_t {
+    uint16_t interface;
+    uint32_t usage;
+};
+static std::vector<monitor_range_pressed_t> monitor_range_pressed;
+#endif
+
+inline void monitor_read_input_range(const uint8_t* report, int len, uint32_t source_usage, const usage_def_t& their_usage, uint8_t interface_idx, uint8_t hub_port, uint16_t interface) {
     // is_array and !is_relative is implied
+#ifdef TECHREMAP_EXT
+    uint32_t present[16];
+    unsigned int npresent = 0;
+#endif
     for (unsigned int i = 0; i < their_usage.count; i++) {
         uint32_t bits = get_bits(report, len, their_usage.bitpos + i * their_usage.size, their_usage.size);
         // XXX consider negative indexes
         if ((bits >= their_usage.logical_minimum) &&
             (bits <= their_usage.logical_minimum + their_usage.usage_maximum - source_usage)) {
             uint32_t actual_usage = source_usage + bits - their_usage.logical_minimum;
-            // for array range inputs, "key-up" events (value=0) don't show up in the monitor
             if (monitor_enabled && ((actual_usage & 0xFFFF) != 0)) {
                 monitor_usage(actual_usage, 1, hub_port);
+#ifdef TECHREMAP_EXT
+                if (npresent < sizeof(present) / sizeof(present[0])) {
+                    present[npresent++] = actual_usage;
+                }
+#endif
             }
         }
     }
+#ifdef TECHREMAP_EXT
+    // released: seen pressed last time (in this range, on this interface), not now
+    for (auto it = monitor_range_pressed.begin(); it != monitor_range_pressed.end();) {
+        if ((it->interface == interface) && (it->usage >= source_usage) && (it->usage <= their_usage.usage_maximum) &&
+            (std::find(present, present + npresent, it->usage) == present + npresent)) {
+            monitor_usage(it->usage, 0, hub_port);
+            it = monitor_range_pressed.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (unsigned int i = 0; i < npresent; i++) {
+        bool known = false;
+        for (auto const& p : monitor_range_pressed) {
+            if ((p.interface == interface) && (p.usage == present[i])) {
+                known = true;
+                break;
+            }
+        }
+        if (!known && (monitor_range_pressed.size() < 32)) {
+            monitor_range_pressed.push_back({ interface, present[i] });
+        }
+    }
+#endif
 }
 
 void handle_received_report(const uint8_t* report, int len, uint16_t interface, uint8_t external_report_id) {
@@ -1718,7 +1760,7 @@ void do_handle_received_report(const uint8_t* report, int len, uint16_t interfac
             if (their_usage_def.usage_maximum == 0) {
                 monitor_read_input(report, len, their_usage, their_usage_def, interface_idx, hub_port);
             } else {
-                monitor_read_input_range(report, len, their_usage, their_usage_def, interface_idx, hub_port);
+                monitor_read_input_range(report, len, their_usage, their_usage_def, interface_idx, hub_port, interface);
             }
         }
     }
