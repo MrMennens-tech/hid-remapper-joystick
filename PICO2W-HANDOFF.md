@@ -192,7 +192,7 @@ keyboard keys: see `monitor_read_input_range` in
 In [techremap/app.js](https://github.com/MrMennens-tech/hid-remapper-joystick/blob/claude/simplify-hid-ui-yNeiI/techremap/app.js):
 
 - `BOARD_NAMES[11] = 'Raspberry Pi Pico 2 W (Bluetooth)'`.
-- `isBtBoard()`: include 11 (currently checks the nRF52840 IDs).
+- `isBtBoard()` is `board >= 8`, so 11 is already treated as a Bluetooth board.
 - `pinLabel(n)`: `GP${n}` for board 11.
 - `device.js` `loadExt()` asks `TR_GET_ANALOG` for `board >= 8`: fine for 11.
 - `FIRMWARE` list: add `firmware/techremap_bt_pico2w.uf2` with flashing
