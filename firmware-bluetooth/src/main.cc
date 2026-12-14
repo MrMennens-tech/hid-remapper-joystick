@@ -180,7 +180,9 @@ static void set_led_mode(LedMode led_mode_) {
 }
 
 static void scan_start() {
-    if (CHK(bt_scan_start(BT_SCAN_TYPE_SCAN_PASSIVE))) {
+    // TechRemap: when looking for new devices, scan actively, so devices that
+    // only mention their HID service or appearance in the scan response are seen too
+    if (CHK(bt_scan_start(peers_only ? BT_SCAN_TYPE_SCAN_PASSIVE : BT_SCAN_TYPE_SCAN_ACTIVE))) {
         LOG_DBG("Scanning started.");
         scanning = true;
     }
@@ -216,30 +218,46 @@ static int count_connections() {
 static bool scan_setup_filters() {
     bt_scan_filter_remove_all();
 
-    if (!CHK(bt_scan_filter_add(BT_SCAN_FILTER_TYPE_UUID, (struct bt_uuid*) &BT_UUID_HIDS_))) {
-        return false;
-    }
-
     int bonded_count = 0;
     bt_foreach_bond(BT_ID_DEFAULT, process_bond, &bonded_count);
 
     int conn_count = count_connections();
 
-    uint8_t filter_mode = BT_SCAN_UUID_FILTER;
+    uint8_t filter_mode;
 
     if (peers_only && (bonded_count > 0)) {
         if (conn_count == bonded_count) {
             LOG_DBG("all bonded peers connected, not scanning");
             return false;
         }
-        filter_mode |= BT_SCAN_ADDR_FILTER;
+        // TechRemap: the address is enough; not every device repeats the HID
+        // service in its advertisement when it reconnects
+        filter_mode = BT_SCAN_ADDR_FILTER;
         LOG_DBG("scanning for bonded peers only");
     } else {
         LOG_DBG("scanning for new peers");
         peers_only = false;
+        // a new device: it advertises the HID service, or a HID appearance
+        // (many gamepads only say "I am a gamepad")
+        if (!CHK(bt_scan_filter_add(BT_SCAN_FILTER_TYPE_UUID, (struct bt_uuid*) &BT_UUID_HIDS_))) {
+            return false;
+        }
+        filter_mode = BT_SCAN_UUID_FILTER;
+        static const uint16_t hid_appearances[] = {
+            0x03C0, 0x03C1, 0x03C2, 0x03C3, 0x03C4,  // generic HID, keyboard, mouse, joystick, gamepad
+        };
+        bool appearance_ok = true;
+        for (uint16_t appearance : hid_appearances) {
+            uint16_t a = appearance;
+            appearance_ok = appearance_ok && CHK(bt_scan_filter_add(BT_SCAN_FILTER_TYPE_APPEARANCE, &a));
+        }
+        if (appearance_ok) {
+            filter_mode |= BT_SCAN_APPEARANCE_FILTER;
+        }
     }
 
-    if (!CHK(bt_scan_filter_enable(filter_mode, true))) {
+    // match any one of them
+    if (!CHK(bt_scan_filter_enable(filter_mode, false))) {
         return false;
     }
 
@@ -285,11 +303,6 @@ static K_WORK_DEFINE(clear_bonds_work, clear_bonds_work_fn);
 
 static void scan_filter_match(struct bt_scan_device_info* device_info, struct bt_scan_filter_match* filter_match, bool connectable) {
     char addr[BT_ADDR_LE_STR_LEN];
-
-    if (!filter_match->uuid.match || (filter_match->uuid.count != 1)) {
-        LOG_WRN("%s invalid device connected", __func__);
-        return;
-    }
 
     bt_addr_le_to_str(device_info->recv_info->addr, addr, sizeof(addr));
 
