@@ -223,7 +223,7 @@ export async function connectDevice() {
         await checkDeviceVersion();
         device.addEventListener('inputreport', handleInputReport);
         extra_usages = await getDeviceUsages();
-        return { name: device.productName, isBluetoothVariant: device.productName.includes('Bluetooth') };
+        return { name: device.productName, isBluetoothVariant: /Bluetooth|\bBLE\b/.test(device.productName || '') };
     } finally {
         busy = false;
     }
