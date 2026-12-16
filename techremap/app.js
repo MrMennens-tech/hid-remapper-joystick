@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=22';
-import * as M from './model.js?v=22';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=22';
-import { t, tKey, setLang, lang } from './i18n.js?v=22';
+import * as Dev from './device.js?v=23';
+import * as M from './model.js?v=23';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=23';
+import { t, tKey, setLang, lang } from './i18n.js?v=23';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840', 11: 'Raspberry Pi Pico 2 W (Bluetooth)', 12: 'Raspberry Pi Pico W (Bluetooth)' };
@@ -36,7 +36,15 @@ const device = () => DEVICES[S.cfg.our_descriptor_number] || DEVICES[0];
 const layerNo = l => l + 1;
 
 // ── names ────────────────────────────────────────────────────────────────────
-function sourceName(u, asStick = false) {
+// Inputs of one particular device ("port|usage") get its number: "Left stick · 2".
+function sourceName(src, asStick = false) {
+    const port = M.portOf(src);
+    return baseSourceName(M.usageOf(src), asStick) + (port ? ' · ' + port : '');
+}
+// Does the input `src` (as a mapping uses it; no port = every device) cover `key`?
+const covers = (src, key) => M.usageOf(src) === M.usageOf(key) && (!M.portOf(src) || M.portOf(src) === M.portOf(key));
+const coversStick = (src, key, stick) => covers(src, key) || (stick && (M.stickPair(src) || []).some(a => covers(a, key)));
+function baseSourceName(u, asStick = false) {
     const n = parseInt(u, 16), page = n >>> 16, low = n & 0xffff;
     if (page === 0xfff4) return (S.ext && S.ext.pinNames[low]) || pinLabel(low);
     if (page === 0x0009) return t('Knop {n}', { n: low });
@@ -102,11 +110,12 @@ function undo() {
 }
 function doAssign(id, layer, source, add = false, hubPort = 0) {
     const control = device().controls[id];
+    source = M.srcKey(source, hubPort);
     const reason = M.rejects(control, source, S.cfg);
     if (reason) { toast(t(REASONS[reason]), true); return false; }
-    const label = sourceName(source, stickLike(control)) + (hubPort ? ' · ' + hubPort : '');
+    const label = sourceName(source, stickLike(control));
     change(t(add ? '{source} bedient nu ook {control} op laag {n}.' : '{source} bedient nu {control} op laag {n}.', { source: label, control: tKey(control.name), n: layerNo(layer) }),
-        () => M.assign(S.cfg, control, layer, source, add, hubPort));
+        () => M.assign(S.cfg, control, layer, source, add));
     const also = M.alsoDrives(S.cfg, control, source, layer).filter(m => (parseInt(m.target_usage, 16) >>> 16) < 0xfff0);
     if (also.length) S.last.text += t(' Let op: op deze laag bedient {source} ook {others}.', { source: label, others: [...new Set(also.map(m => targetName(m.target_usage)))].join(t(' en ')) });
     S.selected = id;
@@ -136,12 +145,13 @@ function onInput(usage, value, hubPort = 0) {
         // Some sticks (switch interfaces, digital joysticks) only report -1, 0 and 1.
         const seen = S.values.get(key), tiny = seen.min >= -1 && seen.max <= 1 && Math.abs(rest) <= 1;
         const moved = Math.abs(value - rest) >= (adc ? 300 : big ? 8000 : tiny ? 1 : 40);
-        fired = moved && !S.active.has(usage);
-        moved ? S.active.set(usage, now) : S.active.delete(usage);
+        // S.active is keyed per device, so two devices with the same stick do not mix
+        fired = moved && !S.active.has(key);
+        moved ? S.active.set(key, now) : S.active.delete(key);
     } else {
-        const seen = S.active.get(usage);
+        const seen = S.active.get(key);
         fired = value !== 0 && (seen === undefined || now - seen > 700);
-        value !== 0 ? S.active.set(usage, now) : S.active.delete(usage);
+        value !== 0 ? S.active.set(key, now) : S.active.delete(key);
     }
     if (fired) captured(usage, hubPort && hubPort < 255 ? hubPort : 0);
     schedulePressed();
@@ -151,8 +161,9 @@ function captured(usage, hubPort = 0) {
         if (M.isAnalog(usage)) return;          // a button, not the movement itself
         const control = device().controls[S.listenReset];
         S.listenReset = null;
-        if (control) { M.setHold(S.cfg, control, true, { reset: usage }); S.dirty = true; S.last = null; }
-        toast(t('{source} zet de stick terug naar het midden.', { source: sourceName(usage) }));
+        const key = M.srcKey(usage, hubPort);
+        if (control) { M.setHold(S.cfg, control, true, { reset: key }); S.dirty = true; S.last = null; }
+        toast(t('{source} zet de stick terug naar het midden.', { source: sourceName(key) }));
     } else if (S.listenSwitch) {
         const { type, from, to } = S.listenSwitch;
         S.listenSwitch = null;
@@ -186,7 +197,7 @@ function drivenBy(usages) {
     if (!usages.size) return ids;
     const ctl = device().controls;
     for (const id in ctl) {
-        if (M.chips(S.cfg, ctl[id]).some(c => usages.has(c.source) || (stickLike(ctl[id]) && (M.stickPair(c.source) || []).some(a => usages.has(a))))) ids.add(id);
+        if (M.chips(S.cfg, ctl[id]).some(c => [...usages].some(k => coversStick(c.source, k, stickLike(ctl[id]))))) ids.add(id);
     }
     return ids;
 }
@@ -259,7 +270,8 @@ function renderRemap() {
     else if (S.last) banner.innerHTML = `<span>${esc(S.last.text)}</span><button type="button" data-undo>${esc(t('Ongedaan maken'))}</button>`;
     else banner.hidden = true;
 
-    const live = S.pending ? drivenBy(new Set([S.pending, ...(M.stickPair(S.pending) || [])])) : new Set();
+    const pendingKey = S.pending ? M.srcKey(S.pending, S.pendingPort || 0) : null;
+    const live = pendingKey ? drivenBy(new Set([pendingKey, ...(M.stickPair(pendingKey) || [])])) : new Set();
     document.querySelectorAll('#page-remap [data-id]').forEach(el => {
         const id = el.dataset.id, group = el.classList.contains('pad-hit') ? (scene.stands[id] || [id]) : [id];
         el.classList.toggle('sel', group.includes(S.selected));
@@ -298,7 +310,7 @@ function renderDetail(control) {
         }
         html += `<div class="detail-row${on ? ' listening' : ''}"><span class="lname"><span class="dot d${l + 1}"></span>${esc(t('Laag {n}', { n: layerNo(l) }))}</span>` +
             `<span class="val${st.state === 'set' || on ? '' : ' same'}">${several
-                ? st.sources.map(s => `<span class="src">${esc(sourceName(s, asStick))}<button type="button" data-remove="${l}|${s}" aria-label="${esc(t('Verwijder {source}', { source: sourceName(s, asStick) }))}">✕</button></span>`).join('')
+                ? st.sources.map(s => `<span class="src">${esc(sourceName(s, asStick))}<button type="button" data-remove="${l}~${s}" aria-label="${esc(t('Verwijder {source}', { source: sourceName(s, asStick) }))}">✕</button></span>`).join('')
                 : esc(on ? t(asStick ? 'Beweeg nu de joystick…' : 'Druk nu op je knop of jack…') : text)}</span>` +
             `<span class="acts">${acts.join('')}</span></div>`;
     }
@@ -707,19 +719,15 @@ function renderTest() {
         const byte = x.min >= 0 && x.max <= 255;
         const pct = analog ? (byte ? Math.round(x.v / 255 * 100) : range > 0 ? Math.round((x.v - x.min) / range * 100) : 50) : (x.v ? 100 : 0);
         const targets = [];
-        const portsFor = (source) => (S.cfg.mappings || []).filter(m => m.source_usage === source).map(m => m.source_port || 0);
+        const rowKey = M.srcKey(u, port);
         for (const id in ctl) M.chips(S.cfg, ctl[id]).forEach(c => {
-            if (c.source !== u && !(M.stickPair(c.source) || []).includes(u)) return;
-            if (port) {
-                const ports = portsFor(c.source);
-                if (ports.length && ports.every(p => p && p !== port)) return;
-            }
+            if (!coversStick(c.source, rowKey, true)) return;
             targets.push({ l: c.layer, name: tKey(ctl[id].name) });
         });
         const meter = analog
             ? `<span class="mwrap"><span class="meter"><i style="left:${pct}%"></i></span><span class="num">${x.v}</span></span>`
             : `<span class="state${on ? ' on' : ''}">${esc(t(on ? 'ingedrukt' : 'los'))}</span>`;
-        const label = sourceName(u) + (port ? ' · ' + port : '');
+        const label = sourceName(rowKey);
         return `<div class="test-row${on ? ' on' : ''}${now - x.t > 5000 ? ' stale' : ''}"><span class="tname">${esc(label)}</span>${meter}` +
             `<span class="arrow">→</span><span class="chips">${targets.length ? targets.map(x => chip(x.l, x.name)).join('') : `<span class="muted">${esc(t('Niet toegewezen'))}</span>`}</span></div>`;
     });
@@ -796,7 +804,7 @@ function onClick(e) {
     else if ((el = q('[data-listen]'))) { S.listen = { id: S.selected, layer: Number(el.dataset.listen) }; S.pending = S.last = S.listenSwitch = null; }
     else if ((el = q('[data-add]'))) { S.listen = { id: S.selected, layer: Number(el.dataset.add), add: true }; S.pending = S.last = S.listenSwitch = null; }
     else if ((el = q('[data-remove]'))) {
-        const c = device().controls[S.selected], [l, src] = el.dataset.remove.split('|');
+        const c = device().controls[S.selected], [l, src] = el.dataset.remove.split('~');
         change(t('{source} bedient {control} niet meer op laag {n}.', { source: sourceName(src, stickLike(c)), control: tKey(c.name), n: layerNo(Number(l)) }),
             () => M.removeSource(S.cfg, c, Number(l), src));
     }

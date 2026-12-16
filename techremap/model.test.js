@@ -309,3 +309,48 @@ test('a mouse can drive a stick that holds its position', () => {
     assert.equal(c.expressions.filter(e => e).length, 0);
     assert.deepEqual(c.mappings.map(m => m.source_usage).sort(), ['0x00010030', '0x00010031']);
 });
+
+test('two devices with the same stick are told apart by port', () => {
+    const c = cfg();
+    const LS = { kind: 'stick', axes: ['0x00010030', '0x00010031'] };
+    const RS = { kind: 'stick', axes: ['0x00010032', '0x00010035'] };
+    M.assign(c, LS, 0, '0x00010030', false, 1);          // the glasses (device 1)
+    M.assign(c, RS, 0, '0x00010030', false, 2);          // the controller's left stick (device 2)
+    assert.deepEqual(M.chips(c, LS).map(x => x.source), ['1|0x00010030']);
+    assert.deepEqual(M.chips(c, RS).map(x => x.source), ['2|0x00010030']);
+    assert.deepEqual(c.mappings.map(m => m.source_port).sort(), [1, 1, 2, 2]);
+    // the same stick of another device can be added as a second input
+    M.assign(c, LS, 0, '2|0x00010030', true);
+    assert.deepEqual(M.chips(c, LS).map(x => x.source).sort(), ['1|0x00010030', '2|0x00010030']);
+    M.removeSource(c, LS, 0, '2|0x00010030');
+    assert.deepEqual(M.chips(c, LS).map(x => x.source), ['1|0x00010030']);
+    assert.deepEqual(M.stickPair('2|0x00010031'), ['2|0x00010030', '2|0x00010031']);
+});
+
+test('holding the position only adds up the movements of its own device', () => {
+    const c = cfg();
+    const LS = { kind: 'stick', axes: ['0x00010030', '0x00010031'] };
+    M.assign(c, LS, 0, '0x00010030', false, 1);
+    assert.equal(M.setHold(c, LS, true, { reset: '2|0x00090001' }), true);
+    assert.equal(c.expressions[0], '1000 port 0x00010030 input_state 1000 mul 25000 recall add -127000 127000 clamp 2000 port 0x00090001 input_state_binary not mul dup 25000 store dup abs 30000 gt mul 128000 add 0 port');
+    assert.deepEqual(M.holdTuning(c, LS), { gain: 1000, dz: 30000, reset: '2|0x00090001' });
+    assert.deepEqual(M.chips(c, LS).map(x => x.source), ['1|0x00010030']);
+    assert.ok(c.mappings.every(m => m.source_port === 0));
+    M.setHold(c, LS, true, { reset: '1|0x00090001' });
+    assert.match(c.expressions.join('|'), /clamp 0x00090001 input_state_binary not mul dup 25000 store .* 0 port/);
+    M.setHold(c, LS, false);
+    assert.deepEqual(c.mappings.map(m => m.source_usage + '@' + m.source_port).sort(), ['0x00010030@1', '0x00010031@1']);
+});
+
+test('an older held stick with the port on the mapping is read and repaired', () => {
+    const c = cfg();
+    const LS = { kind: 'stick', axes: ['0x00010030', '0x00010031'] };
+    c.expressions[0] = '0x00010030 input_state 1000 mul 25000 recall add -127000 127000 clamp dup 25000 store dup abs 30000 gt mul 128000 add';
+    c.expressions[1] = '0x00010031 input_state 1000 mul 26000 recall add -127000 127000 clamp dup 26000 store dup abs 30000 gt mul 128000 add';
+    c.mappings.push({ source_usage: '0xfff30001', target_usage: '0x00010030', scaling: 1000, layers: [0, 1, 2, 3], sticky: false, tap: false, hold: false, source_port: 1, target_port: 0 });
+    c.mappings.push({ source_usage: '0xfff30002', target_usage: '0x00010031', scaling: 1000, layers: [0, 1, 2, 3], sticky: false, tap: false, hold: false, source_port: 1, target_port: 0 });
+    assert.deepEqual(M.chips(c, LS).map(x => x.source), ['1|0x00010030']);
+    M.setHold(c, LS, true, { dz: 20000 });
+    assert.match(c.expressions.join('|'), /^1000 port 0x00010030 input_state .* 0 port\|/);
+    assert.ok(c.mappings.every(m => m.source_port === 0));
+});

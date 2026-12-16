@@ -18,8 +18,25 @@ export const LAYER_HOLD_PAGE = 0xfff10000;   // active while held, or toggled wh
 export const LAYER_GOTO_PAGE = 0xfffc0000;   // TechRemap firmware: go to a layer and stay
 
 export const hex = n => '0x' + (n >>> 0).toString(16).padStart(8, '0');
-const page = u => parseInt(u, 16) >>> 16;
-const low = u => parseInt(u, 16) & 0xffff;
+// A source is a usage, or "port|usage" for an input of one particular device:
+// the Bluetooth versions give every paired device its own port (1, 2, …), and
+// a mapping with source_port 0 listens to all of them.
+const uOf = s => { const i = s.indexOf('|'); return i < 0 ? s : s.slice(i + 1); };
+export const usageOf = uOf;
+export const portOf = s => { const i = s.indexOf('|'); return i < 0 ? 0 : (Number(s.slice(0, i)) || 0); };
+export const srcKey = (usage, port = 0) => (port ? `${port}|${uOf(usage)}` : uOf(usage));
+const mKey = m => srcKey(m.source_usage, m.source_port || 0);
+const setSrc = (m, key) => { m.source_usage = uOf(key); m.source_port = portOf(key) & 15; };
+const page = u => parseInt(uOf(u), 16) >>> 16;
+const low = u => parseInt(uOf(u), 16) & 0xffff;
+// Expressions read every device at once unless they select a port first
+// ("N port"); the port is put back to 0 at the end for the expressions after it.
+const PORT_WRAP = /^(?:(\d+) port )?(.*?)( 0 port)?$/;
+function unwrapPort(text) {
+    const m = PORT_WRAP.exec((text || '').trim().replace(/\s+/g, ' '));
+    return { port: m[1] ? Number(m[1]) / 1000 : 0, body: m[2] };
+}
+const wrapPort = (port, body) => (port ? `${port * 1000} port ${body} 0 port` : body);
 
 // ── inputs ───────────────────────────────────────────────────────────────────
 const STICK_PAIRS = [['0x00010030', '0x00010031'], ['0x00010032', '0x00010035'], ['0x00010033', '0x00010034']];
@@ -36,7 +53,9 @@ let extraPairs = [];
 // gain of the X and Y output; its sign says whether that axis is flipped.
 let adcSigns = { x: 100, y: -100 };
 export const setStickPairs = (pairs, signs) => { extraPairs = pairs || []; adcSigns = signs || { x: 100, y: -100 }; };
-export const stickPair = usage => STICK_PAIRS.concat(extraPairs).find(p => p.includes(usage)) || null;
+const pairOf = u => STICK_PAIRS.concat(extraPairs).find(p => p.includes(u)) || null;
+// both axes of the stick this source belongs to (on the same device), or null
+export const stickPair = src => { const p = pairOf(uOf(src)); return p ? p.map(u => srcKey(u, portOf(src))) : null; };
 
 // ── joystick -> cursor/scroll ────────────────────────────────────────────────
 // A stick rests at 128, so it cannot drive a relative output directly. The
@@ -46,11 +65,12 @@ export const stickPair = usage => STICK_PAIRS.concat(extraPairs).find(p => p.inc
 const EXPR_PAGE = 0xfff3;
 const STICK_EXPR = /^(0x[0-9a-f]{8}) input_state -128000 add dup abs (\d+) gt mul (?:(-?\d+) mul )?(\d+) mul$/;
 export function parseStickExpr(text) {
-    const m = STICK_EXPR.exec((text || '').trim().replace(/\s+/g, ' '));
-    return m ? { axis: m[1], dz: Number(m[2]), pre: m[3] === undefined ? null : Number(m[3]), speed: Number(m[4]) } : null;
+    const { port, body } = unwrapPort(text);
+    const m = STICK_EXPR.exec(body);
+    return m ? { axis: m[1], port, dz: Number(m[2]), pre: m[3] === undefined ? null : Number(m[3]), speed: Number(m[4]) } : null;
 }
-const stickExprText = (axis, dz, pre, speed) =>
-    `${axis} input_state -128000 add dup abs ${dz} gt mul ${pre === null ? '' : pre + ' mul '}${speed} mul`;
+const stickExprText = (axis, dz, pre, speed, port = 0) =>
+    wrapPort(port, `${uOf(axis)} input_state -128000 add dup abs ${dz} gt mul ${pre === null ? '' : pre + ' mul '}${speed} mul`);
 const ADC_EXPR = /^(0xfff8[0-9a-f]{4}) input_state (\d+) sub dup sign swap abs (\d+) sub relu mul (-?\d+) mul 128000 add 0 255000 clamp$/;
 const adcExprText = (axis, gain, dz = 50000, neutral = 2048000) => `${axis} input_state ${neutral} sub dup sign swap abs ${dz} sub relu mul ${gain} mul 128000 add 0 255000 clamp`;
 function adcOf(cfg, usage) {
@@ -65,22 +85,30 @@ function adcOf(cfg, usage) {
 // is, between -127 and 127, kept in a register. Optional: a button that puts
 // it back in the middle, and a dead zone so "about in the middle" is still.
 // The register is fixed per target axis (25-30), away from hand-made ones.
-const HOLD_EXPR = /^(0x[0-9a-f]{8}) input_state (\d+) mul (\d+) recall add -127000 127000 clamp(?: (0x[0-9a-f]{8}) input_state_binary not mul)? dup (\d+) store dup abs (\d+) gt mul 128000 add$/;
+const HOLD_EXPR = /^(0x[0-9a-f]{8}) input_state (\d+) mul (\d+) recall add -127000 127000 clamp(?: (?:(\d+) port )?(0x[0-9a-f]{8}) input_state_binary not mul)? dup (\d+) store dup abs (\d+) gt mul 128000 add$/;
 const HOLD_REG = { 0x30: 25, 0x31: 26, 0x32: 27, 0x35: 28, 0x33: 29, 0x34: 30 };
 export const HOLD_DEFAULTS = { gain: 1000, dz: 30000, reset: null };
+// `axis` and `reset` are sources: with a port, only that device counts.
 function holdExprText(axis, target, { gain, dz, reset }) {
-    const reg = (HOLD_REG[low(target)] || 31) * 1000;
-    return `${axis} input_state ${gain} mul ${reg} recall add -127000 127000 clamp${reset ? ` ${reset} input_state_binary not mul` : ''} dup ${reg} store dup abs ${dz} gt mul 128000 add`;
+    const reg = (HOLD_REG[low(target)] || 31) * 1000, port = portOf(axis), rp = reset ? portOf(reset) : 0;
+    const resetText = reset ? ` ${rp !== port ? rp * 1000 + ' port ' : ''}${uOf(reset)} input_state_binary not mul` : '';
+    const body = `${uOf(axis)} input_state ${gain} mul ${reg} recall add -127000 127000 clamp${resetText} dup ${reg} store dup abs ${dz} gt mul 128000 add`;
+    return (port ? `${port * 1000} port ` : '') + body + (port || rp ? ' 0 port' : '');
 }
 function holdOf(cfg, usage) {
     const i = low(usage) - 1;
-    const m = page(usage) === EXPR_PAGE && cfg.expressions && i >= 0 ? HOLD_EXPR.exec((cfg.expressions[i] || '').trim().replace(/\s+/g, ' ')) : null;
-    return m && m[3] === m[5] ? { axis: m[1], gain: Number(m[2]), reset: m[4] || null, dz: Number(m[6]) } : null;
+    if (page(usage) !== EXPR_PAGE || !cfg.expressions || i < 0) return null;
+    const { port, body } = unwrapPort(cfg.expressions[i]);
+    const m = HOLD_EXPR.exec(body);
+    if (!m || m[3] !== m[6]) return null;
+    const rp = m[4] === undefined ? port : Number(m[4]) / 1000;
+    return { axis: m[1], port, gain: Number(m[2]), reset: m[5] ? srcKey(m[5], rp) : null, dz: Number(m[7]) };
 }
 
 // The physical input behind a source: an ADC conditioning expression counts as its raw
 // ADC, a hold-the-position expression as the mouse axis it adds up.
-const rawOf = (cfg, usage) => { const a = adcOf(cfg, usage) || holdOf(cfg, usage); return a ? a.axis : usage; };
+// (an expression without a port of its own takes the port of the mapping that uses it)
+const rawOf = (cfg, usage) => { const a = adcOf(cfg, usage) || holdOf(cfg, usage); return a ? srcKey(a.axis, a.port || portOf(usage)) : usage; };
 const exprUsage = i => hex((EXPR_PAGE << 16) | (i + 1));
 function exprOf(cfg, usage) {
     const i = low(usage) - 1;
@@ -112,9 +140,9 @@ export function normalize(cfg) {
     cfg.expressions = cfg.expressions || [];
     return cfg;
 }
-const newMapping = (source, target, scaling, layers, sourcePort = 0) => ({
-    source_usage: source, target_usage: target, scaling, layers: layers.slice().sort(),
-    sticky: false, tap: false, hold: false, source_port: sourcePort & 15, target_port: 0,
+const newMapping = (source, target, scaling, layers) => ({
+    source_usage: uOf(source), target_usage: target, scaling, layers: layers.slice().sort(),
+    sticky: false, tap: false, hold: false, source_port: portOf(source) & 15, target_port: 0,
 });
 const isSwitch = m => [LAYER_HOLD_PAGE >>> 16, LAYER_GOTO_PAGE >>> 16].includes(page(m.target_usage));
 const isBase = m => m.layers.includes(0);
@@ -143,7 +171,7 @@ function matches(cfg, control, i, m) {
     const e = entries(control)[i];
     if (m.target_usage !== e.u) return false;
     switch (control.kind) {
-        case 'stick': case 'axis': return isAnalog(rawOf(cfg, m.source_usage));
+        case 'stick': case 'axis': return isAnalog(rawOf(cfg, mKey(m)));
         case 'dir': return isDigital(m.source_usage) && (m.scaling >= DIR_MID) === (e.d >= DIR_MID);
         case 'rel': return isDigital(m.source_usage) && Math.sign(m.scaling) === control.sign;
         case 'expr': { const x = exprOf(cfg, m.source_usage); return !!x && x.pre === (e.pre ?? null); }
@@ -155,7 +183,7 @@ const own = (cfg, control, i) => cfg.mappings.filter(m => matches(cfg, control, 
 // What kind of input a control takes. Returns null if `source` fits, else a reason.
 export function rejects(control, source, cfg) {
     if (control.kind === 'axis' && page(source) === 0xfff8 && !cfg.expressions.some(e => !(e || '').trim())
-        && !exprSlot(cfg, adcExprText(source, adcSigns.x), false) && !exprSlot(cfg, adcExprText(source, adcSigns.y), false)) return 'no-slot';
+        && !exprSlot(cfg, adcExprText(uOf(source), adcSigns.x), false) && !exprSlot(cfg, adcExprText(uOf(source), adcSigns.y), false)) return 'no-slot';
     if ((control.kind === 'stick' || control.kind === 'expr' || control.kind === 'axis') && !isAnalog(source)) return 'stick-needs-stick';
     if (control.kind === 'expr') {
         const texts = exprTexts(cfg, control, source);
@@ -168,17 +196,17 @@ export function rejects(control, source, cfg) {
 function exprTexts(cfg, control, source) {
     const pair = stickPair(source) || [source, source];
     const sp = speed(cfg, control) ?? control.speed, dz = deadzone(cfg, control) ?? control.dz;
-    return control.targets.map(e => stickExprText(pair[e.ax], dz, e.pre ?? null, sp));
+    return control.targets.map(e => stickExprText(pair[e.ax], dz, e.pre ?? null, sp, portOf(source)));
 }
 // The inputs that feed each target of the control when `source` is assigned.
 function sourcesFor(cfg, control, source, create = true) {
     if (control.kind === 'expr') return exprTexts(cfg, control, source).map(t => exprSlot(cfg, t, create));
     if (control.kind === 'stick' && page(source) === 0xfff8) {
         const pair = stickPair(source) || [source];
-        return pair.map((raw, i) => exprSlot(cfg, adcExprText(raw, i ? adcSigns.y : adcSigns.x), create));
+        return pair.map((raw, i) => exprSlot(cfg, adcExprText(uOf(raw), i ? adcSigns.y : adcSigns.x), create));
     }
     if (control.kind === 'axis' && page(source) === 0xfff8)
-        return [exprSlot(cfg, adcExprText(source, control.targets[0].u === '0x00010031' ? adcSigns.y : adcSigns.x), create)];
+        return [exprSlot(cfg, adcExprText(uOf(source), control.targets[0].u === '0x00010031' ? adcSigns.y : adcSigns.x), create)];
     if (control.kind !== 'stick') return entries(control).map(() => source);
     const pair = stickPair(source);
     return pair ? pair : [source];       // an odd axis only drives X
@@ -192,30 +220,31 @@ function scalingFor(control, i, source) {
 }
 // Label input for a mapping of this control: sticks are named by their X axis.
 function canonical(cfg, control, m) {
-    if (control.kind === 'axis') return rawOf(cfg, m.source_usage);
-    if (control.kind !== 'stick' && control.kind !== 'expr') return m.source_usage;
-    const axis = control.kind === 'expr' ? exprOf(cfg, m.source_usage).axis : rawOf(cfg, m.source_usage);
+    if (control.kind === 'axis') return rawOf(cfg, mKey(m));
+    if (control.kind !== 'stick' && control.kind !== 'expr') return mKey(m);
+    const x = control.kind === 'expr' ? exprOf(cfg, m.source_usage) : null;
+    const axis = x ? srcKey(x.axis, x.port) : rawOf(cfg, mKey(m));
     const pair = stickPair(axis);
     return pair ? pair[0] : axis;
 }
 
 // Which physical input a source is. The two axes of a stick count as one input,
 // also when they come in through a joystick expression, so a stick does one thing per layer.
-function inputKey(cfg, usage) {
-    const x = exprOf(cfg, usage), pair = stickPair(x ? x.axis : rawOf(cfg, usage));
-    return pair ? 'stick:' + pair[0] : rawOf(cfg, usage);
+function inputKey(cfg, src) {
+    const x = exprOf(cfg, src), raw = x ? srcKey(x.axis, x.port) : rawOf(cfg, src), pair = stickPair(raw);
+    return pair ? 'stick:' + pair[0] : raw;
 }
 const sameInput = (cfg, a, b) => a === b || inputKey(cfg, a) === inputKey(cfg, b);
 
 // Has this input been given a job of its own on `layer` (not inherited from the base)?
 const hasOwnJob = (cfg, source, layer) =>
-    cfg.mappings.some(m => sameInput(cfg, m.source_usage, source) && m.layers.includes(layer) && !isBase(m));
+    cfg.mappings.some(m => sameInput(cfg, mKey(m), source) && m.layers.includes(layer) && !isBase(m));
 
 // Give the input's base jobs back to `layer` once it no longer has a job of its own there.
 function restoreBase(cfg, source, layer) {
     if (hasOwnJob(cfg, source, layer)) return;
     for (const m of cfg.mappings) {
-        if (!sameInput(cfg, m.source_usage, source) || !isBase(m) || isSwitch(m)) continue;
+        if (!sameInput(cfg, mKey(m), source) || !isBase(m) || isSwitch(m)) continue;
         const taken = cfg.mappings.some(o => o !== m && o.target_usage === m.target_usage && o.layers.includes(layer) && !isBase(o));
         if (!taken) addLayer(m, layer);
     }
@@ -248,7 +277,7 @@ export function layerState(cfg, control, layer) {
     if (here.length) return { state: 'same', sources: here.map(m => canonical(cfg, control, m)) };
     const base = mine.find(isBase);
     if (!base || layer === 0) return { state: 'empty' };
-    const other = cfg.mappings.find(m => sameInput(cfg, m.source_usage, base.source_usage) && m.layers.includes(layer) && !isBase(m));
+    const other = cfg.mappings.find(m => sameInput(cfg, mKey(m), mKey(base)) && m.layers.includes(layer) && !isBase(m));
     return other ? { state: 'moved', source: canonical(cfg, control, base), to: other.target_usage, toMapping: other }
                  : { state: 'off', source: canonical(cfg, control, base) };
 }
@@ -258,19 +287,20 @@ export function alsoDrives(cfg, control, source, layer) {
     const mineTargets = new Set(entries(control).map(e => e.u));
     if (control.kind === 'expr') return [];
     const srcs = new Set(sourcesFor(cfg, control, source, false));
-    return cfg.mappings.filter(m => srcs.has(m.source_usage) && m.layers.includes(layer) && !mineTargets.has(m.target_usage));
+    return cfg.mappings.filter(m => srcs.has(mKey(m)) && m.layers.includes(layer) && !mineTargets.has(m.target_usage));
 }
 
 // ── writing ──────────────────────────────────────────────────────────────────
 // With `add`, the input joins the ones already driving the control on that layer
 // (two people, or two switches, for the same button) instead of replacing them.
 export function assign(cfg, control, layer, source, add = false, sourcePort = 0) {
+    if (sourcePort && !portOf(source)) source = srcKey(source, sourcePort);
     const srcs = sourcesFor(cfg, control, source);
     srcs.forEach((src, i) => {
         if (i >= entries(control).length || src === null) return;
         const target = entries(control)[i].u;
         const mine = own(cfg, control, i);
-        if (add && mine.some(m => m.source_usage === src && m.layers.includes(layer) && (layer > 0 || isBase(m)))) return;
+        if (add && mine.some(m => mKey(m) === src && m.layers.includes(layer) && (layer > 0 || isBase(m)))) return;
         if (layer === 0) {
             if (!add) mine.filter(isBase).forEach(m => cfg.mappings.splice(cfg.mappings.indexOf(m), 1));
             const layers = [0];
@@ -278,14 +308,14 @@ export function assign(cfg, control, layer, source, add = false, sourcePort = 0)
                 const takenHere = own(cfg, control, i).some(m => m.layers.includes(l) && !isBase(m));
                 if (!takenHere && !hasOwnJob(cfg, src, l)) layers.push(l);
             }
-            cfg.mappings.push(newMapping(src, target, scalingFor(control, i, src), layers, sourcePort));
+            cfg.mappings.push(newMapping(src, target, scalingFor(control, i, src), layers));
         } else {
-            const replaced = add ? [] : mine.filter(m => m.layers.includes(layer) && !isBase(m)).map(m => m.source_usage);
+            const replaced = add ? [] : mine.filter(m => m.layers.includes(layer) && !isBase(m)).map(mKey);
             if (!add) mine.filter(m => m.layers.includes(layer)).forEach(m => strip(cfg, m, layer));
             // on this layer the input now does this instead of its base jobs
-            cfg.mappings.filter(m => sameInput(cfg, m.source_usage, src) && isBase(m) && m.layers.includes(layer) && !isSwitch(m))
+            cfg.mappings.filter(m => sameInput(cfg, mKey(m), src) && isBase(m) && m.layers.includes(layer) && !isSwitch(m))
                 .forEach(m => strip(cfg, m, layer));
-            cfg.mappings.push(newMapping(src, target, scalingFor(control, i, src), [layer], sourcePort));
+            cfg.mappings.push(newMapping(src, target, scalingFor(control, i, src), [layer]));
             replaced.forEach(s => restoreBase(cfg, s, layer));
         }
     });
@@ -296,7 +326,7 @@ export function assign(cfg, control, layer, source, add = false, sourcePort = 0)
 export function removeSource(cfg, control, layer, source) {
     sourcesFor(cfg, control, source, false).forEach((src, i) => {
         if (i >= entries(control).length || src === null) return;
-        const mine = own(cfg, control, i).filter(m => m.source_usage === src);
+        const mine = own(cfg, control, i).filter(m => mKey(m) === src);
         if (layer === 0) mine.filter(isBase).forEach(m => cfg.mappings.splice(cfg.mappings.indexOf(m), 1));
         else {
             mine.filter(m => m.layers.includes(layer) && !isBase(m)).forEach(m => strip(cfg, m, layer));
@@ -313,7 +343,7 @@ export function clear(cfg, control, layer) {
         if (layer === 0) {
             mine.filter(isBase).forEach(m => cfg.mappings.splice(cfg.mappings.indexOf(m), 1));
         } else {
-            const freed = mine.filter(m => m.layers.includes(layer) && !isBase(m)).map(m => m.source_usage);
+            const freed = mine.filter(m => m.layers.includes(layer) && !isBase(m)).map(mKey);
             mine.filter(m => m.layers.includes(layer)).forEach(m => strip(cfg, m, layer));
             freed.forEach(s => restoreBase(cfg, s, layer));
         }
@@ -326,10 +356,10 @@ export function inherit(cfg, control, layer) {
     if (layer === 0) return;
     entries(control).forEach((_, i) => {
         const mine = own(cfg, control, i);
-        const freed = mine.filter(m => m.layers.includes(layer) && !isBase(m)).map(m => m.source_usage);
+        const freed = mine.filter(m => m.layers.includes(layer) && !isBase(m)).map(mKey);
         mine.filter(m => m.layers.includes(layer) && !isBase(m)).forEach(m => strip(cfg, m, layer));
         freed.forEach(s => restoreBase(cfg, s, layer));
-        own(cfg, control, i).filter(isBase).forEach(m => { if (!hasOwnJob(cfg, m.source_usage, layer)) addLayer(m, layer); });
+        own(cfg, control, i).filter(isBase).forEach(m => { if (!hasOwnJob(cfg, mKey(m), layer)) addLayer(m, layer); });
     });
 }
 
@@ -405,7 +435,7 @@ export function deadzone(cfg, control) {
 function retune(cfg, control, change) {
     entries(control).forEach((_, i) => own(cfg, control, i).forEach(m => {
         const x = { ...exprOf(cfg, m.source_usage), ...change };
-        m.source_usage = exprSlot(cfg, stickExprText(x.axis, x.dz, x.pre, x.speed), true) || m.source_usage;
+        m.source_usage = exprSlot(cfg, stickExprText(x.axis, x.dz, x.pre, x.speed, x.port), true) || m.source_usage;
     }));
     sweepExpressions(cfg);
 }
@@ -425,7 +455,7 @@ export function setDeadzone(cfg, control, value) {
 export function canHold(cfg, control) {
     if (control.kind !== 'stick') return false;
     const ms = entries(control).flatMap((_, i) => own(cfg, control, i));
-    return ms.length > 0 && ms.every(m => !adcOf(cfg, m.source_usage) && page(rawOf(cfg, m.source_usage)) !== 0xfff8);
+    return ms.length > 0 && ms.every(m => !adcOf(cfg, m.source_usage) && page(rawOf(cfg, mKey(m))) !== 0xfff8);
 }
 // { gain, dz, reset } when the control holds its position, else null.
 export function holdTuning(cfg, control) {
@@ -444,16 +474,17 @@ export function setHold(cfg, control, on, tuning = {}) {
     const ms = [];
     entries(control).forEach((e, i) => own(cfg, control, i).forEach(m => ms.push({ m, target: e.u })));
     if (on) {
-        const texts = ms.map(({ m, target }) => holdExprText(rawOf(cfg, m.source_usage), target, t));
+        const texts = ms.map(({ m, target }) => holdExprText(rawOf(cfg, mKey(m)), target, t));
         // slots in use by this control get freed when it is rewritten
         const freed = new Set(ms.map(({ m }) => m.source_usage).filter(u => page(u) === EXPR_PAGE)).size;
         const missing = new Set(texts.filter(x => !exprSlot(cfg, x, false))).size;
         if (missing > cfg.expressions.filter(e => !(e || '').trim()).length + freed) return false;
-        ms.forEach(({ m }) => { m.source_usage = rawOf(cfg, m.source_usage); });
+        ms.forEach(({ m }) => setSrc(m, rawOf(cfg, mKey(m))));
         sweepExpressions(cfg);
-        ms.forEach(({ m }, i) => { m.source_usage = exprSlot(cfg, texts[i], true) || m.source_usage; });
+        // the device is chosen inside the expression; the mapping itself listens to "all"
+        ms.forEach(({ m }, i) => { const u = exprSlot(cfg, texts[i], true); if (u) setSrc(m, u); });
     } else {
-        ms.forEach(({ m }) => { m.source_usage = rawOf(cfg, m.source_usage); });
+        ms.forEach(({ m }) => setSrc(m, rawOf(cfg, mKey(m))));
     }
     sweepExpressions(cfg);
     return true;
@@ -464,15 +495,15 @@ export function setHold(cfg, control, on, tuning = {}) {
 export function switches(cfg) {
     return cfg.mappings.filter(isSwitch).map(m => ({
         type: page(m.target_usage) === (LAYER_GOTO_PAGE >>> 16) ? 'goto' : (m.sticky ? 'toggle' : 'hold'),
-        to: low(m.target_usage), from: m.layers, source: m.source_usage, mapping: m,
+        to: low(m.target_usage), from: m.layers, source: mKey(m), mapping: m,
     })).filter(s => s.to < NLAYERS);
 }
 export function addSwitch(cfg, type, from, to, source) {
     const target = hex((type === 'goto' ? LAYER_GOTO_PAGE : LAYER_HOLD_PAGE) | to);
-    const dup = cfg.mappings.find(m => m.target_usage === target && m.source_usage === source && m.layers.includes(from));
+    const dup = cfg.mappings.find(m => m.target_usage === target && mKey(m) === source && m.layers.includes(from));
     if (dup) return dup;
     if (from > 0) {
-        cfg.mappings.filter(m => sameInput(cfg, m.source_usage, source) && isBase(m) && m.layers.includes(from) && !isSwitch(m))
+        cfg.mappings.filter(m => sameInput(cfg, mKey(m), source) && isBase(m) && m.layers.includes(from) && !isSwitch(m))
             .forEach(m => strip(cfg, m, from));
     }
     const m = newMapping(source, target, 1000, [from]);
@@ -484,7 +515,7 @@ export function removeSwitch(cfg, mapping) {
     const i = cfg.mappings.indexOf(mapping);
     if (i < 0) return;
     cfg.mappings.splice(i, 1);
-    mapping.layers.filter(l => l > 0).forEach(l => restoreBase(cfg, mapping.source_usage, l));
+    mapping.layers.filter(l => l > 0).forEach(l => restoreBase(cfg, mKey(mapping), l));
 }
 
 // Layers you can end up on with "go to" and cannot leave again: [layer, ...]
