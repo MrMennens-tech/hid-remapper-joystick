@@ -59,6 +59,7 @@ const TR_BT_FORGET        = 70;
 const TR_BT_SET_NAME      = 71;
 const TR_SET_ANALOG       = 72;
 const TR_GET_ANALOG       = 73;
+const TR_BT_GET_STATS     = 74;
 const TR_BT_NAME_LEN      = 18;
 const TR_NO_PIN           = 0xFF;
 const TR_NAME_LEN         = 16;
@@ -673,6 +674,26 @@ export async function setBtName(d, name) {
     try {
         await sendFeatureCommand(TR_BT_SET_NAME, [[UINT8, d.addrType], ...d.addr.map(b => [UINT8, b]),
             ...pinNameBytes(name, TR_BT_NAME_LEN).map(b => [UINT8, b])]);
+    } finally {
+        busy = false;
+    }
+}
+
+// Pico W radio counters since boot. Null when this firmware has no such command.
+export async function loadBtStats() {
+    if (!device) return null;
+    await waitForIdle();
+    busy = true;
+    try {
+        await sendFeatureCommand(TR_BT_GET_STATS);
+        const f = await readConfigFeature([UINT32, UINT32, UINT32, UINT16, UINT16, UINT16, UINT16, UINT8, UINT8, UINT8, UINT8, UINT16]);
+        return {
+            notifies: f[0], coalesced: f[1], dropped: f[2], truncated: f[3], notReady: f[4],
+            interval: f[5], latency: f[6], lastLen: f[7], lastId: f[8], discReason: f[9],
+            bleLinks: f[10], discCount: f[11],
+        };
+    } catch (e) {
+        return null;
     } finally {
         busy = false;
     }

@@ -140,7 +140,8 @@ static conn_event_t event_q[EVENT_QUEUE_SIZE];
 static volatile uint8_t event_q_head = 0;
 static volatile uint8_t event_q_tail = 0;
 
-static bool report_q_push(const report_item_t* item) {
+// 0 = queue full, 1 = new slot, 2 = replaced the previous report of this slot+id.
+static int report_q_push(const report_item_t* item) {
     critical_section_enter_blocking(&queue_crit);
     // Keep the latest report per slot and report id. A stick report must not
     // erase a button report, and a flood must not fill the queue.
@@ -148,18 +149,43 @@ static bool report_q_push(const report_item_t* item) {
         if ((report_q[i].slot == item->slot) && (report_q[i].report_id == item->report_id)) {
             report_q[i] = *item;
             critical_section_exit(&queue_crit);
-            return true;
+            return 2;
         }
     }
     uint8_t next = (uint8_t) ((report_q_head + 1) % REPORT_QUEUE_SIZE);
     if (next == report_q_tail) {
         critical_section_exit(&queue_crit);
-        return false;
+        return 0;
     }
     report_q[report_q_head] = *item;
     report_q_head = next;
     critical_section_exit(&queue_crit);
-    return true;
+    return 1;
+}
+
+// Diagnostics. Incremented from the BT callback; read from the main loop.
+// No printf on the packet path — a blocking UART write drops more packets.
+static uint32_t stat_notifies = 0;
+static uint32_t stat_coalesced = 0;
+static uint32_t stat_dropped = 0;
+static uint16_t stat_truncated = 0;
+static uint16_t stat_not_ready = 0;
+static uint16_t stat_interval = 0;
+static uint16_t stat_latency = 0;
+static uint8_t stat_last_len = 0;
+static uint8_t stat_last_id = 0;
+static uint8_t stat_disc_reason = 0;
+static uint16_t stat_disc_count = 0;
+
+static void note_report(int pushed, uint8_t report_id, uint8_t len) {
+    __atomic_fetch_add(&stat_notifies, 1, __ATOMIC_RELAXED);
+    if (pushed == 2) {
+        __atomic_fetch_add(&stat_coalesced, 1, __ATOMIC_RELAXED);
+    } else if (pushed == 0) {
+        __atomic_fetch_add(&stat_dropped, 1, __ATOMIC_RELAXED);
+    }
+    stat_last_id = report_id;
+    stat_last_len = len;
 }
 
 static bool report_q_pop(report_item_t* item) {
@@ -574,6 +600,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             hci_con_handle_t handle = hci_event_disconnection_complete_get_connection_handle(packet);
             int slot = slot_find_con_handle(handle);
             if (slot >= 0) {
+                uint8_t reason = hci_event_disconnection_complete_get_reason(packet);
+                stat_disc_reason = reason;
+                __atomic_fetch_add(&stat_disc_count, 1, __ATOMIC_RELAXED);
+                printf("BT: disconnect slot=%d reason=0x%02x\n", slot, reason);
                 if (hid_slots[slot].hids_cid) {
                     hids_client_disconnect(hid_slots[slot].hids_cid);
                 }
@@ -594,6 +624,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 uint16_t latency = hci_subevent_le_connection_update_complete_get_conn_latency(packet);
                 printf("BT: LE conn update status=0x%02x interval=%u (%u.%02ums) latency=%u\n", up_st, interval,
                        (unsigned) ((interval * 125u) / 100u), (unsigned) ((interval * 125u) % 100u), latency);
+                if (up_st == ERROR_CODE_SUCCESS) {
+                    stat_interval = interval;
+                    stat_latency = latency;
+                }
             }
             break;
 
@@ -630,6 +664,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 printf("BT: LE connected slot=%d %s interval=%u (%u.%02ums) latency=%u — pairing/encrypt\n", slot,
                        bd_addr_to_str(event_addr), interval, (unsigned) ((interval * 125u) / 100u),
                        (unsigned) ((interval * 125u) % 100u), latency);
+                stat_interval = interval;
+                stat_latency = latency;
                 // One full HID report per radio packet. Default 27-byte PDUs split a
                 // 64–78 byte report into several packets and the link drops pieces.
                 hci_send_cmd(&hci_le_set_data_length, handle, (uint16_t) 251, (uint16_t) 2120);
@@ -720,6 +756,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     uint16_t hid_cid = hid_subevent_report_get_hid_cid(packet);
                     int slot = slot_find_cid(hid_cid);
                     if ((slot < 0) || !hid_slots[slot].ready) {
+                        __atomic_fetch_add(&stat_not_ready, 1, __ATOMIC_RELAXED);
                         break;
                     }
                     const uint8_t* report = hid_subevent_report_get_report(packet);
@@ -730,6 +767,9 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     report++;
                     report_len--;
                     if ((report_len == 0) || (report_len > 64)) {
+                        if (report_len > 64) {
+                            __atomic_fetch_add(&stat_dropped, 1, __ATOMIC_RELAXED);
+                        }
                         break;
                     }
                     report_item_t item = {};
@@ -737,7 +777,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     item.report_id = REPORT_ID_INLINE;
                     item.len = (uint8_t) report_len;
                     memcpy(item.data, report, report_len);
-                    report_q_push(&item);
+                    note_report(report_q_push(&item), REPORT_ID_INLINE, item.len);
                     break;
                 }
 
@@ -824,6 +864,7 @@ static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint
             uint16_t hids_cid = gattservice_subevent_hid_report_get_hids_cid(packet);
             int slot = slot_find_hids_cid(hids_cid);
             if ((slot < 0) || !hid_slots[slot].ready) {
+                __atomic_fetch_add(&stat_not_ready, 1, __ATOMIC_RELAXED);
                 break;
             }
             uint8_t report_id = gattservice_subevent_hid_report_get_report_id(packet);
@@ -844,13 +885,14 @@ static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint
             // Dropping it made Sony's 78-byte BT report look like a dead controller.
             if (report_len > HID_REPORT_BYTES) {
                 report_len = HID_REPORT_BYTES;
+                __atomic_fetch_add(&stat_truncated, 1, __ATOMIC_RELAXED);
             }
             report_item_t item = {};
             item.slot = (uint8_t) slot;
             item.report_id = report_id;
             item.len = (uint8_t) report_len;
             memcpy(item.data, report, report_len);
-            report_q_push(&item);
+            note_report(report_q_push(&item), report_id, item.len);
             break;
         }
 
@@ -1160,4 +1202,37 @@ void techremap_bt_disconnect_addr(const bd_addr_t addr) {
 
 void techremap_bt_foreach_connected(techremap_bt_conn_cb_t cb, void* ctx) {
     bt_hid_host_foreach_connected(cb, ctx);
+}
+
+static_assert(sizeof(bt_radio_stats_t) == 26, "radio stats must fit a config feature report");
+
+void bt_hid_host_get_stats(bt_radio_stats_t* out) {
+    out->notifies = __atomic_load_n(&stat_notifies, __ATOMIC_RELAXED);
+    out->coalesced = __atomic_load_n(&stat_coalesced, __ATOMIC_RELAXED);
+    out->dropped = __atomic_load_n(&stat_dropped, __ATOMIC_RELAXED);
+    out->truncated = __atomic_load_n(&stat_truncated, __ATOMIC_RELAXED);
+    out->not_ready = __atomic_load_n(&stat_not_ready, __ATOMIC_RELAXED);
+    out->interval = stat_interval;
+    out->latency = stat_latency;
+    out->last_len = stat_last_len;
+    out->last_id = stat_last_id;
+    out->disc_reason = stat_disc_reason;
+    out->disc_count = __atomic_load_n(&stat_disc_count, __ATOMIC_RELAXED);
+    uint8_t links = 0;
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_BLE)) {
+            links++;
+        }
+    }
+    out->ble_links = links;
+}
+
+void bt_hid_host_log_stats(void) {
+    bt_radio_stats_t s;
+    bt_hid_host_get_stats(&s);
+    unsigned ms = (unsigned) ((s.interval * 125u) / 100u);
+    unsigned frac = (unsigned) ((s.interval * 125u) % 100u);
+    printf("BT: in=%" PRIu32 " coal=%" PRIu32 " drop=%" PRIu32 " trunc=%u early=%u iv=%u.%02ums lat=%u last=%02x/%u disc=%u/0x%02x ble=%u\n",
+           s.notifies, s.coalesced, s.dropped, s.truncated, s.not_ready, ms, frac, s.latency, s.last_id, s.last_len,
+           s.disc_count, s.disc_reason, s.ble_links);
 }

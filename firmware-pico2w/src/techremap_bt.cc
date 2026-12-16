@@ -17,6 +17,7 @@
 #include "ble/sm.h"
 
 #include "techremap_bt.h"
+#include "bt_hid_host.h"
 #include "crc.h"
 #include "globals.h"
 #include "platform.h"
@@ -640,6 +641,12 @@ bool techremap_ext_handle_get(ConfigCommand command, uint8_t* reply) {
             tr_analog_t* out = (tr_analog_t*) reply;
             out->analog_mask = analog_mask;
             out->capable_mask = analog_capable_mask();
+            return true;
+        }
+        case ConfigCommand::TR_BT_GET_STATS: {
+            bt_radio_stats_t stats;
+            bt_hid_host_get_stats(&stats);
+            memcpy(reply, &stats, sizeof(stats));
             return true;
         }
         case ConfigCommand::TR_BT_FORGET:

@@ -30,6 +30,24 @@ void bt_hid_host_disconnect_addr(const bd_addr_t addr);
 void bt_hid_host_foreach_connected(techremap_bt_conn_cb_t cb, void* ctx);
 void bt_hid_host_rescan(void);
 
+// Cumulative radio counters (since boot). Safe to call from the main loop.
+struct __attribute__((packed)) bt_radio_stats_t {
+    uint32_t notifies;
+    uint32_t coalesced;
+    uint32_t dropped;
+    uint16_t truncated;
+    uint16_t not_ready;
+    uint16_t interval;  // BLE connection interval, units of 1.25 ms; 0 if no link
+    uint16_t latency;
+    uint8_t last_len;
+    uint8_t last_id;
+    uint8_t disc_reason;
+    uint8_t ble_links;
+    uint16_t disc_count;
+};
+void bt_hid_host_get_stats(bt_radio_stats_t* out);
+void bt_hid_host_log_stats(void);  // one UART line, does not reset the counters
+
 #ifdef __cplusplus
 }
 #endif

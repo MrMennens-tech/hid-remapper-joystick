@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=17';
-import * as M from './model.js?v=17';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=17';
-import { t, tKey, setLang, lang } from './i18n.js?v=17';
+import * as Dev from './device.js?v=18';
+import * as M from './model.js?v=18';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=18';
+import { t, tKey, setLang, lang } from './i18n.js?v=18';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840', 11: 'Raspberry Pi Pico 2 W (Bluetooth)', 12: 'Raspberry Pi Pico W (Bluetooth)' };
@@ -478,7 +478,9 @@ function renderBt() {
         <div class="bt-actions"><button type="button" class="btn primary" id="bt-pair">${T('Koppel een nieuw apparaat')}</button>
         ${askAll ? `<span class="bt-ask">${T('Alle apparaten vergeten?')} <button type="button" class="btn danger" id="bt-forget-all">${T('Ja, vergeet alles')}</button> <button type="button" class="btn" data-bt-cancel>${T('Nee')}</button></span>`
             : `<button type="button" class="btn" id="bt-ask-all">${T('Vergeet alle apparaten')}</button>`}</div>
+        ${(S.ext && (S.ext.board === 11 || S.ext.board === 12)) ? `<div id="bt-radio" class="bt-radio"></div>` : ''}
         <p class="hint">${T('Koppelen: zet je apparaat in koppelmodus en klik op “Koppel een nieuw apparaat”. Het bordje zoekt dan even naar nieuwe apparaten. De knop op het bordje doet hetzelfde: kort drukken is koppelen, drie seconden vasthouden is alles vergeten.')}</p>`;
+    paintRadio();
 }
 
 // While the Bluetooth tab is open, ask the board for its list every two seconds.
@@ -487,6 +489,70 @@ function syncBtPoll() {
     const want = S.connected && S.bt && !!S.ext && S.tab === 'bt' && document.visibilityState === 'visible';
     if (want && !btTimer) { refreshBt(); btTimer = setInterval(refreshBt, 3000); }
     if (!want && btTimer) { clearInterval(btTimer); btTimer = 0; }
+}
+const DISC_REASON = {
+    0x05: 'authenticatie mislukt',
+    0x08: 'verbinding verlopen (timeout)',
+    0x13: 'de controller verbrak de verbinding',
+    0x16: 'het bordje verbrak de verbinding',
+    0x22: 'geen antwoord van de controller',
+    0x3e: 'verbinding kwam niet tot stand',
+};
+function paintRadio() {
+    const el = $('bt-radio');
+    if (!el) return;
+    const s = S.radio;
+    if (!s) { el.textContent = t('Radio-log laden…'); return; }
+    const r = S.radioRate;
+    const rate = (n) => r ? String(n) : '…';
+    const iv = s.interval ? (s.interval * 1.25).toFixed(2) + ' ms' : '—';
+    const why = DISC_REASON[s.discReason] ? t(DISC_REASON[s.discReason]) : '';
+    el.textContent = [
+        t('Radio, totalen sinds opstarten. De /s is de laatste seconde.'),
+        t('binnengekomen {n}/s · samengevoegd {c}/s · wachtrij vol {d}/s', {
+            n: rate(r && r.notifies), c: rate(r && r.coalesced), d: rate(r && r.dropped),
+        }),
+        t('totaal {n} · afgekapt {t} · te vroeg {e} · BLE-links {b}', {
+            n: s.notifies, t: s.truncated, e: s.notReady, b: s.bleLinks,
+        }),
+        t('interval {iv} · latency {lat} · laatste report {id} / {len} bytes', {
+            iv, lat: s.latency, id: s.lastId.toString(16).padStart(2, '0'), len: s.lastLen,
+        }),
+        t('verbroken {n}×, laatste reden 0x{why}', {
+            n: s.discCount, why: s.discReason.toString(16).padStart(2, '0') + (why ? ' ' + why : ''),
+        }),
+    ].join('\n');
+}
+let radioTimer = 0;
+function syncRadio() {
+    const want = S.connected && S.ext && (S.ext.board === 11 || S.ext.board === 12) && S.tab === 'bt' && document.visibilityState === 'visible';
+    if (want && !radioTimer) { pollRadio(); radioTimer = setInterval(pollRadio, 1000); }
+    if (!want && radioTimer) { clearInterval(radioTimer); radioTimer = 0; }
+}
+async function pollRadio() {
+    let s;
+    try { s = await Dev.loadBtStats(); } catch (e) { return; }
+    if (!s) {
+        S.radioMiss = (S.radioMiss || 0) + 1;
+        if (S.radioMiss >= 2) {
+            const el = $('bt-radio');
+            if (el && !S.radio) el.textContent = t('Geen radio-log. Flash de nieuwe Pico-firmware en ververs de pagina (Ctrl+F5).');
+        }
+        return;
+    }
+    S.radioMiss = 0;
+    const now = Date.now();
+    if (S.radioPrev && now > S.radioPrev.at) {
+        const dt = (now - S.radioPrev.at) / 1000;
+        S.radioRate = {
+            notifies: Math.max(0, Math.round((s.notifies - S.radioPrev.notifies) / dt)),
+            coalesced: Math.max(0, Math.round((s.coalesced - S.radioPrev.coalesced) / dt)),
+            dropped: Math.max(0, Math.round((s.dropped - S.radioPrev.dropped) / dt)),
+        };
+    }
+    S.radioPrev = { notifies: s.notifies, coalesced: s.coalesced, dropped: s.dropped, at: now };
+    S.radio = s;
+    paintRadio();
 }
 async function refreshBt() {
     if (btLoading) return;
@@ -549,6 +615,7 @@ function render() {
     if (S.tab === 'bt') renderBt();
     syncMonitor();
     syncBtPoll();
+    syncRadio();
 }
 
 let toastTimer = 0;
@@ -896,7 +963,7 @@ export function init() {
         }
         if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('.pad-hit')) { e.preventDefault(); e.target.dispatchEvent(new MouseEvent('click', { bubbles: true })); }
     });
-    document.addEventListener('visibilitychange', () => { syncMonitor(); syncBtPoll(); });
+    document.addEventListener('visibilitychange', () => { syncMonitor(); syncBtPoll(); syncRadio(); });
     window.addEventListener('pagehide', () => { if (S.monitorOn) Dev.disableMonitor().catch(() => {}); });
     window.addEventListener('beforeunload', e => { if (S.dirty && S.connected) { e.preventDefault(); e.returnValue = ''; } });
     Dev.onHIDDisconnect(() => {

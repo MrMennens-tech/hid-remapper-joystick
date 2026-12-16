@@ -43,6 +43,7 @@ enum class ConfigCommand : int8_t {
     TR_BT_SET_NAME = 71,    // Bluetooth build only
     TR_SET_ANALOG = 72,     // Bluetooth build only
     TR_GET_ANALOG = 73,     // Bluetooth build only
+    TR_BT_GET_STATS = 74,   // Pico W / Pico 2 W radio counters
 };
 
 struct usage_def_t {

@@ -241,6 +241,7 @@ static void print_stats_maybe() {
     uint64_t now = time_us_64();
     if (now > next_print) {
         print_stats();
+        bt_hid_host_log_stats();
         while (next_print < now) {
             next_print += 1000000;
         }
