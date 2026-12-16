@@ -92,8 +92,9 @@ devices use `addr_type` `0x10` in `TR_BT_GET_DEVICE`; BLE uses `0`/`1`
 convention as the nRF Bluetooth boards.
 
 **Pairing:** app button / GP15 starts classic inquiry **and** BLE scan (~60 s).
-Bonded classic devices reconnect as the host (dongle stays connectable); bonded
-BLE devices are reconnected via passive LE scan.
+Bonded classic devices reconnect as the host (dongle stays connectable). BLE
+LE scan runs only during an explicit “pair new device” window (app button /
+GP15); there is no background LE scan (keeps HID latency usable on CYW43439).
 
 **Hardware status:** classic name + bond-after-reboot validated on Pico W.
 BLE HOGP pairing/reconnect still needs on-device validation.

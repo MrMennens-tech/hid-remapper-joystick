@@ -10,7 +10,8 @@ const EN = {
     'Naam bewaard.': 'Name saved.', 'Het apparaat krijgt weer zijn eigen naam.': 'The device gets its own name back.',
     'Bluetooth': 'Bluetooth',
     'Bluetooth-apparaten': 'Bluetooth devices',
-    'Deze apparaten zijn aan het bordje gekoppeld. Gekoppelde apparaten maken vanzelf weer verbinding als ze aan gaan.': 'These devices are paired with the board. Paired devices reconnect by themselves when they are switched on.',
+    'Deze apparaten zijn aan het bordje gekoppeld. Classic Bluetooth maakt vanzelf weer verbinding; voor BLE klik je opnieuw op “Koppel een nieuw apparaat” (of de knop op het bordje) als je opnieuw wilt verbinden.':
+        'These devices are paired with the board. Classic Bluetooth reconnects by itself; for BLE click “Pair a new device” again (or the board button) when you want to reconnect.',
     'Een lijst met apparaten zit alleen in de TechRemap-firmware voor Bluetooth. Koppelen en vergeten werkt wel.': 'The device list is only in the TechRemap firmware for Bluetooth. Pairing and forgetting do work.',
     'Lijst ophalen…': 'Fetching the list…',
     'Nog geen apparaten gekoppeld. Klik op “Koppel een nieuw apparaat” en zet je apparaat in koppelmodus.': 'No devices paired yet. Click “Pair a new device” and put your device in pairing mode.',
