@@ -110,13 +110,15 @@ static bd_addr_t ble_pending_addr;
 static bd_addr_type_t ble_pending_addr_type = BD_ADDR_TYPE_LE_PUBLIC;
 static hci_con_handle_t ble_pending_handle = HCI_CON_HANDLE_INVALID;
 static uint64_t pairing_until = 0;
-// Reconnect bonded BLE devices without a continuous scan. A standing LE scan
-// on the CYW43439 steals airtime from HID. One direct connect, then a pause.
-static bool reconnect_create = false;
+// Bonded BLE does not come back from gap_connect() alone. Devices like the
+// SoulLink Glass answer an active scan (the pair button) and ignore a directed
+// create-connection. A standing scan steals the CYW43439 from classic HID, so
+// the reconnect scan is a short burst and stays off once the link is up.
+static bool reconnect_scan = false;
+static uint64_t reconnect_scan_until = 0;
 static uint64_t reconnect_next_at = 0;
-static int reconnect_bond_cursor = 0;
-#define RECONNECT_TRY_US (8ULL * 1000000ULL)
-#define RECONNECT_PAUSE_US (6ULL * 1000000ULL)
+#define RECONNECT_SCAN_US (6ULL * 1000000ULL)
+#define RECONNECT_PAUSE_US (15ULL * 1000000ULL)
 
 struct inquiry_id_t {
     bool used;
@@ -335,6 +337,16 @@ static int slot_find_addr_any(const bd_addr_t addr) {
     return -1;
 }
 
+static int slot_find_le_addr(const bd_addr_t addr) {
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_BLE) &&
+            (memcmp(hid_slots[i].addr, addr, 6) == 0)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 static int slot_alloc(SlotKind kind, const bd_addr_t addr, uint8_t addr_type) {
     int existing = slot_find_addr(addr, addr_type);
     if (existing >= 0) {
@@ -425,6 +437,8 @@ static void adv_maybe_name(const uint8_t* packet, const bd_addr_t addr, uint8_t 
     }
 }
 
+// Identity types are 2/3 (public/random with the 0x02 bit). The bond DB stores
+// 0/1. A resolved advertising report uses 2/3 for the same address bytes.
 static bool le_addr_is_bonded(bd_addr_type_t addr_type, const bd_addr_t addr) {
     int count = le_device_db_count();
     for (int i = 0; i < count; i++) {
@@ -432,7 +446,7 @@ static bool le_addr_is_bonded(bd_addr_type_t addr_type, const bd_addr_t addr) {
         bd_addr_t a;
         sm_key_t irk;
         le_device_db_info(i, &at, a, irk);
-        if ((at == (int) addr_type) && (memcmp(a, addr, 6) == 0)) {
+        if ((memcmp(a, addr, 6) == 0) && ((at & 1) == ((int) addr_type & 1))) {
             return true;
         }
     }
@@ -455,9 +469,10 @@ static void le_scan_stop() {
     }
 }
 
-// LE scan is ONLY allowed during an explicit "pair new device" window.
-// Never run a background/reconnect scan — that tanks HID latency on CYW43439.
-static void le_scan_start_pairing(void) {
+// Active scan, 30 ms window / 30 ms interval. Callers must stop it: pairing
+// has its own timeout, reconnect uses a short burst. A scan that stays on
+// steals the CYW43439 from classic HID.
+static void le_scan_start(void) {
     le_scan_stop();
     gap_set_scan_parameters(1 /* active */, 48, 48);
     gap_start_scan();
@@ -472,6 +487,11 @@ static void pairing_stop() {
     le_scan_stop();
     pairing_active = false;
     pairing_until = 0;
+    reconnect_scan = false;
+    uint64_t pause_until = time_us_64() + RECONNECT_PAUSE_US;
+    if (reconnect_next_at < pause_until) {
+        reconnect_next_at = pause_until;
+    }
     gap_discoverable_control(0);
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0);
 }
@@ -482,7 +502,7 @@ static void ble_connect_to(const bd_addr_t addr, bd_addr_type_t addr_type) {
     if (ble_connect_pending) {
         return;
     }
-    if (slot_find_addr(addr, (uint8_t) addr_type) >= 0) {
+    if (slot_find_le_addr(addr) >= 0) {
         return;
     }
     int free_slots = 0;
@@ -499,8 +519,12 @@ static void ble_connect_to(const bd_addr_t addr, bd_addr_type_t addr_type) {
     ble_connect_pending = true;
     ble_pending_handle = HCI_CON_HANDLE_INVALID;
     le_scan_stop();
-    printf("BT: BLE connect %s type=%u\n", bd_addr_to_str(addr), addr_type);
-    gap_connect(addr, addr_type);
+    uint8_t st = gap_connect(addr, addr_type);
+    printf("BT: BLE connect %s type=%u status=0x%02x\n", bd_addr_to_str(addr), addr_type, st);
+    if (st != ERROR_CODE_SUCCESS) {
+        ble_connect_pending = false;
+        ble_pending_handle = HCI_CON_HANDLE_INVALID;
+    }
 }
 
 static bool addr_is_zero(const bd_addr_t addr) {
@@ -541,29 +565,18 @@ static bool sony_enable_full_report(uint16_t hid_cid) {
     return st == ERROR_CODE_SUCCESS;
 }
 
-static void ble_reconnect_poll(uint64_t now) {
-    if (!bt_working || pairing_active || le_scan_active) {
-        return;
-    }
-    if (reconnect_create) {
-        if (ble_connect_pending && (now >= reconnect_next_at) && (ble_pending_handle == HCI_CON_HANDLE_INVALID)) {
-            printf("BT: BLE reconnect timeout\n");
-            gap_connect_cancel();
-            ble_connect_pending = false;
-            reconnect_create = false;
-            reconnect_next_at = now + RECONNECT_PAUSE_US;
+static bool ble_link_up(void) {
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_BLE)) {
+            return true;
         }
-        return;
     }
-    if (ble_connect_pending || (now < reconnect_next_at)) {
-        return;
-    }
+    return false;
+}
+
+static bool ble_bond_missing(void) {
     int nle = le_device_db_count();
-    if (nle <= 0) {
-        return;
-    }
-    for (int k = 0; k < nle; k++) {
-        int i = (reconnect_bond_cursor + k) % nle;
+    for (int i = 0; i < nle; i++) {
         int at = 0;
         bd_addr_t addr;
         sm_key_t irk;
@@ -571,19 +584,47 @@ static void ble_reconnect_poll(uint64_t now) {
         if (addr_is_zero(addr)) {
             continue;
         }
-        if (slot_find_addr(addr, (uint8_t) at) >= 0) {
-            continue;
+        (void) irk;
+        if (slot_find_le_addr(addr) < 0) {
+            return true;
         }
-        reconnect_bond_cursor = (i + 1) % nle;
-        reconnect_create = true;
-        reconnect_next_at = now + RECONNECT_TRY_US;
-        ble_connect_to(addr, (bd_addr_type_t) at);
-        if (!ble_connect_pending) {
-            reconnect_create = false;
+    }
+    return false;
+}
+
+static void ble_reconnect_poll(uint64_t now) {
+    if (!bt_working || pairing_active) {
+        return;
+    }
+    // A BLE link is up: leave the radio to HID. The scan starts again after
+    // that link drops, if a bonded device is still missing.
+    if (ble_link_up()) {
+        if (reconnect_scan) {
+            le_scan_stop();
+            reconnect_scan = false;
+        }
+        return;
+    }
+    if (reconnect_scan) {
+        if (now >= reconnect_scan_until) {
+            printf("BT: BLE reconnect scan done\n");
+            le_scan_stop();
+            reconnect_scan = false;
             reconnect_next_at = now + RECONNECT_PAUSE_US;
         }
         return;
     }
+    if (ble_connect_pending || (now < reconnect_next_at)) {
+        return;
+    }
+    if (!ble_bond_missing()) {
+        return;
+    }
+    printf("BT: BLE reconnect scan (bonded devices only)\n");
+    // Set the flag first: gap_start_scan can deliver an ad before it returns.
+    reconnect_scan = true;
+    reconnect_scan_until = now + RECONNECT_SCAN_US;
+    le_scan_start();
 }
 
 static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size) {
@@ -622,6 +663,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     le_device_db_info(i, &at, a, irk);
                     printf("BT: BLE bond %s type=%d\n", bd_addr_to_str(a), at);
                 }
+                // Let a classic link enter sniff before the first BLE scan.
+                reconnect_next_at = time_us_64() + 2000000;
                 printf("BT: HCI working, %u classic + %d BLE bond(s)\n", nkeys, nle);
             }
             break;
@@ -698,22 +741,37 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             break;
 
         case GAP_EVENT_ADVERTISING_REPORT: {
-            // Ads only arrive while the explicit pairing scan is running.
-            if (!pairing_active) {
+            if (!pairing_active && !reconnect_scan) {
                 break;
             }
             gap_event_advertising_report_get_address(packet, event_addr);
             bd_addr_type_t at = (bd_addr_type_t) gap_event_advertising_report_get_address_type(packet);
-            // New HID ads, or a bonded peer that wakes while you pressed pair.
-            if (!adv_contains_hid(packet) && !le_addr_is_bonded(at, event_addr)) {
+            uint8_t ev = gap_event_advertising_report_get_advertising_event_type(packet);
+            bool bonded = le_addr_is_bonded(at, event_addr);
+            if (pairing_active) {
+                // New HID ads, or a bonded peer that wakes while you pressed pair.
+                if (!adv_contains_hid(packet) && !bonded) {
+                    break;
+                }
+            } else if (!bonded || ((ev != 0) && (ev != 1))) {
+                // Reconnect only connects ADV_IND / ADV_DIRECT_IND of a known bond.
                 break;
+            } else {
+                printf("BT: BLE reconnect ad %s type=%u ev=%u\n", bd_addr_to_str(event_addr), at, ev);
             }
             adv_maybe_name(packet, event_addr, (uint8_t) at);
             if (inquiry_active) {
                 gap_inquiry_stop();
                 inquiry_active = false;
             }
+            bool was_reconnect = reconnect_scan && !pairing_active;
             ble_connect_to(event_addr, at);
+            if (was_reconnect) {
+                reconnect_scan = false;
+                if (!ble_connect_pending) {
+                    reconnect_next_at = time_us_64() + RECONNECT_PAUSE_US;
+                }
+            }
             break;
         }
 
@@ -789,16 +847,15 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             if (status != ERROR_CODE_SUCCESS) {
                 printf("BT: LE connect failed 0x%02x\n", status);
                 ble_connect_pending = false;
-                if (reconnect_create) {
-                    reconnect_create = false;
-                    reconnect_next_at = time_us_64() + RECONNECT_PAUSE_US;
-                }
+                reconnect_scan = false;
                 if (pairing_active) {
                     pairing_stop();
+                } else {
+                    reconnect_next_at = time_us_64() + RECONNECT_PAUSE_US;
                 }
                 break;
             }
-            reconnect_create = false;
+            reconnect_scan = false;
             {
                 hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
                 gap_subevent_le_connection_complete_get_peer_address(packet, event_addr);
@@ -1220,15 +1277,15 @@ void bt_hid_host_pair_new_device(void) {
     pairing_led_toggle_at = 0;
     pairing_until = time_us_64() + PAIRING_TIMEOUT_US;
     pending_connect_cid = 0;
-    if (reconnect_create) {
+    if (ble_connect_pending) {
         gap_connect_cancel();
-        reconnect_create = false;
+        ble_connect_pending = false;
     }
-    ble_connect_pending = false;
+    reconnect_scan = false;
     gap_discoverable_control(1);
     gap_inquiry_start(INQUIRY_DURATION_UNITS);
     inquiry_active = true;
-    le_scan_start_pairing();
+    le_scan_start();
     printf("BT: pairing — classic inquiry + BLE scan (~60s), then scan off\n");
 }
 

@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=20';
-import * as M from './model.js?v=20';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=20';
-import { t, tKey, setLang, lang } from './i18n.js?v=20';
+import * as Dev from './device.js?v=21';
+import * as M from './model.js?v=21';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=21';
+import { t, tKey, setLang, lang } from './i18n.js?v=21';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840', 11: 'Raspberry Pi Pico 2 W (Bluetooth)', 12: 'Raspberry Pi Pico W (Bluetooth)' };
@@ -495,7 +495,7 @@ function renderBt() {
     }).join('') + `</div>`;
     const askAll = S.btForget === '*';
     $('bt-card').innerHTML = `<h3>${T('Bluetooth-apparaten')}</h3>
-        <p class="sub">${T('Deze apparaten zijn aan het bordje gekoppeld. Classic Bluetooth maakt vanzelf weer verbinding; voor BLE klik je opnieuw op “Koppel een nieuw apparaat” (of de knop op het bordje) als je opnieuw wilt verbinden.')}</p>
+        <p class="sub">${T('Deze apparaten zijn aan het bordje gekoppeld. Classic Bluetooth en BLE maken vanzelf weer verbinding. “Koppel een nieuw apparaat” is alleen voor een apparaat dat het bordje nog niet kent.')}</p>
         ${rows}
         <div class="bt-actions"><button type="button" class="btn primary" id="bt-pair">${T('Koppel een nieuw apparaat')}</button>
         ${askAll ? `<span class="bt-ask">${T('Alle apparaten vergeten?')} <button type="button" class="btn danger" id="bt-forget-all">${T('Ja, vergeet alles')}</button> <button type="button" class="btn" data-bt-cancel>${T('Nee')}</button></span>`
