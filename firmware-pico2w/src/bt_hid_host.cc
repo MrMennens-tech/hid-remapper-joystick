@@ -272,7 +272,19 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
         case BTSTACK_EVENT_STATE:
             if (btstack_event_state_get_state(packet) == HCI_STATE_WORKING) {
                 bt_working = true;
-                printf("BT: HCI working\n");
+                uint8_t nkeys = 0;
+                btstack_link_key_iterator_t it;
+                if (gap_link_key_iterator_init(&it)) {
+                    bd_addr_t a;
+                    link_key_t k;
+                    link_key_type_t t;
+                    while (gap_link_key_iterator_get_next(&it, a, k, &t)) {
+                        nkeys++;
+                        printf("BT: stored bond %s\n", bd_addr_to_str(a));
+                    }
+                    gap_link_key_iterator_done(&it);
+                }
+                printf("BT: HCI working, %u link key(s) in flash\n", nkeys);
             }
             break;
 

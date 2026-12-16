@@ -18,6 +18,7 @@
 #include <hardware/sync.h>
 #include <pico/bootrom.h>
 #include <pico/cyw43_arch.h>
+#include <pico/flash.h>
 #include <pico/mutex.h>
 #include <pico/stdio.h>
 #include <pico/time.h>
@@ -83,11 +84,30 @@ static void activity_led_task() {
     }
 }
 
+struct flash_write_args_t {
+    uint32_t offset;
+    const uint8_t* data;
+    uint32_t erase_size;
+    uint32_t program_size;
+};
+
+static void flash_write_sector_cb(void* param) {
+    const flash_write_args_t* a = (const flash_write_args_t*) param;
+    flash_range_erase(a->offset, a->erase_size);
+    flash_range_program(a->offset, a->data, a->program_size);
+}
+
+static void flash_write_sector(uint32_t offset, const uint8_t* data, uint32_t erase_size, uint32_t program_size) {
+    flash_write_args_t args = { offset, data, erase_size, program_size };
+    // Same path BTstack uses for link keys; keeps XIP/IRQ state consistent.
+    int rc = flash_safe_execute(flash_write_sector_cb, &args, UINT32_MAX);
+    if (rc != PICO_OK) {
+        printf("flash_safe_execute failed: %d (offset=0x%08lx)\n", rc, (unsigned long) offset);
+    }
+}
+
 void techremap_ext_write_flash(const uint8_t* sector) {
-    uint32_t ints = save_and_disable_interrupts();
-    flash_range_erase(EXT_OFFSET_IN_FLASH, 4096);
-    flash_range_program(EXT_OFFSET_IN_FLASH, sector, 4096);
-    restore_interrupts(ints);
+    flash_write_sector(EXT_OFFSET_IN_FLASH, sector, 4096, 4096);
 }
 
 const uint8_t* techremap_ext_flash() {
@@ -95,10 +115,7 @@ const uint8_t* techremap_ext_flash() {
 }
 
 void do_persist_config(uint8_t* buffer) {
-    uint32_t ints = save_and_disable_interrupts();
-    flash_range_erase(CONFIG_OFFSET_IN_FLASH, PERSISTED_CONFIG_SIZE);
-    flash_range_program(CONFIG_OFFSET_IN_FLASH, buffer, PERSISTED_CONFIG_SIZE);
-    restore_interrupts(ints);
+    flash_write_sector(CONFIG_OFFSET_IN_FLASH, buffer, PERSISTED_CONFIG_SIZE, PERSISTED_CONFIG_SIZE);
 }
 
 void reset_to_bootloader() {

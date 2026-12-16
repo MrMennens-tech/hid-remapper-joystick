@@ -31,6 +31,10 @@ add_compile_definitions(TECHREMAP_EXT=1)
 add_compile_definitions(TECHREMAP_BLUETOOTH_PRODUCT=1)
 add_compile_definitions(GPIO_VALID_PINS_BASE=0b00011100011111111111111111111111)
 add_compile_definitions(CYW43_LWIP=0)
+# We never launch core 1. Without this, BTstack's TLV flash_safe_execute()
+# refuses to write (multicore linked, core1 not lockout-inited) and link keys
+# are lost on reboot while the session still looks paired.
+add_compile_definitions(PICO_FLASH_ASSUME_CORE1_SAFE=1)
 
 include(pico_sdk_import.cmake)
 project(techremap_bt_picow)
@@ -68,7 +72,6 @@ target_include_directories(${TECHREMAP_BT_TARGET} PRIVATE
 target_link_libraries(${TECHREMAP_BT_TARGET}
   pico_stdlib
   pico_unique_id
-  pico_multicore
   hardware_pio
   hardware_dma
   hardware_flash
