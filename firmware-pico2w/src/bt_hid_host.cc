@@ -21,6 +21,7 @@
 #include "hog_host.h"
 
 #include "bt_hid_host.h"
+#include "crc.h"
 #include "descriptor_parser.h"
 #include "globals.h"
 #include "remapper.h"
@@ -74,6 +75,8 @@ struct hid_slot_t {
     bd_addr_t addr;
     uint16_t vid;
     uint16_t pid;
+    bool sony_full;     // classic Sony: asked the pad to send the full BT report
+    bool sony_pending;  // descriptor has report 0x31; enable not sent yet
 };
 
 static hid_slot_t hid_slots[MAX_HID_SLOTS];
@@ -88,6 +91,13 @@ static bd_addr_t ble_pending_addr;
 static bd_addr_type_t ble_pending_addr_type = BD_ADDR_TYPE_LE_PUBLIC;
 static hci_con_handle_t ble_pending_handle = HCI_CON_HANDLE_INVALID;
 static uint64_t pairing_until = 0;
+// Reconnect bonded BLE devices without a continuous scan. A standing LE scan
+// on the CYW43439 steals airtime from HID. One direct connect, then a pause.
+static bool reconnect_create = false;
+static uint64_t reconnect_next_at = 0;
+static int reconnect_bond_cursor = 0;
+#define RECONNECT_TRY_US (8ULL * 1000000ULL)
+#define RECONNECT_PAUSE_US (6ULL * 1000000ULL)
 
 struct inquiry_id_t {
     bool used;
@@ -471,6 +481,89 @@ static void ble_connect_to(const bd_addr_t addr, bd_addr_type_t addr_type) {
     gap_connect(addr, addr_type);
 }
 
+static bool addr_is_zero(const bd_addr_t addr) {
+    return ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) == 0);
+}
+
+static bool desc_has_report_id(const uint8_t* desc, uint16_t len, uint8_t id) {
+    for (uint16_t i = 0; (i + 1) < len; i++) {
+        if ((desc[i] == 0x85) && (desc[i + 1] == id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// DualSense and the Access Controller send a 10-byte report 0x01 on classic
+// Bluetooth until the host sends output report 0x31 with a valid CRC. The
+// sticks live in report 0x31 (78 bytes). The short report is not that data,
+// and it arrives hundreds of times a second.
+static uint8_t sony_bt_output[77];
+static uint8_t sony_out_seq = 0;
+
+static bool sony_enable_full_report(uint16_t hid_cid) {
+    memset(sony_bt_output, 0, sizeof(sony_bt_output));
+    sony_bt_output[0] = (uint8_t) (sony_out_seq << 4);
+    if (++sony_out_seq == 16) {
+        sony_out_seq = 0;
+    }
+    sony_bt_output[1] = 0x10;
+    uint8_t crc_src[1 + 1 + 73];
+    crc_src[0] = 0xA2;
+    crc_src[1] = 0x31;
+    memcpy(crc_src + 2, sony_bt_output, 73);
+    uint32_t crc = crc32(crc_src, (int) sizeof(crc_src));
+    memcpy(sony_bt_output + 73, &crc, 4);
+    uint8_t st = hid_host_send_report(hid_cid, 0x31, sony_bt_output, (uint8_t) sizeof(sony_bt_output));
+    printf("BT: Sony full-report enable status=0x%02x\n", st);
+    return st == ERROR_CODE_SUCCESS;
+}
+
+static void ble_reconnect_poll(uint64_t now) {
+    if (!bt_working || pairing_active || le_scan_active) {
+        return;
+    }
+    if (reconnect_create) {
+        if (ble_connect_pending && (now >= reconnect_next_at) && (ble_pending_handle == HCI_CON_HANDLE_INVALID)) {
+            printf("BT: BLE reconnect timeout\n");
+            gap_connect_cancel();
+            ble_connect_pending = false;
+            reconnect_create = false;
+            reconnect_next_at = now + RECONNECT_PAUSE_US;
+        }
+        return;
+    }
+    if (ble_connect_pending || (now < reconnect_next_at)) {
+        return;
+    }
+    int nle = le_device_db_count();
+    if (nle <= 0) {
+        return;
+    }
+    for (int k = 0; k < nle; k++) {
+        int i = (reconnect_bond_cursor + k) % nle;
+        int at = 0;
+        bd_addr_t addr;
+        sm_key_t irk;
+        le_device_db_info(i, &at, addr, irk);
+        if (addr_is_zero(addr)) {
+            continue;
+        }
+        if (slot_find_addr(addr, (uint8_t) at) >= 0) {
+            continue;
+        }
+        reconnect_bond_cursor = (i + 1) % nle;
+        reconnect_create = true;
+        reconnect_next_at = now + RECONNECT_TRY_US;
+        ble_connect_to(addr, (bd_addr_type_t) at);
+        if (!ble_connect_pending) {
+            reconnect_create = false;
+            reconnect_next_at = now + RECONNECT_PAUSE_US;
+        }
+        return;
+    }
+}
+
 static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size) {
     (void) channel;
     (void) size;
@@ -614,7 +707,11 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     hids_client_disconnect(hid_slots[slot].hids_cid);
                 }
                 event_q_push(ConnEventKind::Disconnected, (uint8_t) slot);
+                bool was_ble = hid_slots[slot].kind == SLOT_BLE;
                 slot_free(slot);
+                if (was_ble && !pairing_active) {
+                    reconnect_next_at = time_us_64();
+                }
             }
             if (ble_connect_pending && (ble_pending_handle == handle)) {
                 ble_connect_pending = false;
@@ -645,11 +742,16 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             if (status != ERROR_CODE_SUCCESS) {
                 printf("BT: LE connect failed 0x%02x\n", status);
                 ble_connect_pending = false;
+                if (reconnect_create) {
+                    reconnect_create = false;
+                    reconnect_next_at = time_us_64() + RECONNECT_PAUSE_US;
+                }
                 if (pairing_active) {
                     pairing_stop();
                 }
                 break;
             }
+            reconnect_create = false;
             {
                 hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
                 gap_subevent_le_connection_complete_get_peer_address(packet, event_addr);
@@ -725,6 +827,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                         memcpy(hid_slots[slot].addr, event_addr, 6);
                         hid_slots[slot].hid_cid = hid_cid;
                         hid_slots[slot].ready = false;
+                        hid_slots[slot].sony_full = false;
+                        hid_slots[slot].sony_pending = false;
                     }
                     if (hid_cid == pending_connect_cid) {
                         pending_connect_cid = 0;
@@ -755,6 +859,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     item.len = desc_len;
                     memcpy(item.data, desc, desc_len);
                     desc_q_push(&item);
+                    if (desc_has_report_id(desc, desc_len, 0x31)) {
+                        hid_slots[slot].sony_pending = true;
+                        printf("BT: Sony report 0x31 in descriptor, slot=%d\n", slot);
+                    }
                     break;
                 }
 
@@ -773,6 +881,11 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     report++;
                     report_len--;
                     if (report_len == 0) {
+                        break;
+                    }
+                    // Once the full report is enabled, the leftover 10-byte 0x01
+                    // flood is not stick data. Drop it so it cannot overwrite 0x31.
+                    if (hid_slots[slot].sony_full && (report[0] == 0x01) && (report_len <= 10)) {
                         break;
                     }
                     // Sony classic input (report 0x31) is 78 bytes. The old 64-byte cap
@@ -1052,6 +1165,10 @@ void bt_hid_host_pair_new_device(void) {
     pairing_led_toggle_at = 0;
     pairing_until = time_us_64() + PAIRING_TIMEOUT_US;
     pending_connect_cid = 0;
+    if (reconnect_create) {
+        gap_connect_cancel();
+        reconnect_create = false;
+    }
     ble_connect_pending = false;
     gap_discoverable_control(1);
     gap_inquiry_start(INQUIRY_DURATION_UNITS);
@@ -1144,6 +1261,21 @@ void bt_hid_host_poll(bool* got_report) {
             pairing_led_state = !pairing_led_state;
             cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, pairing_led_state);
             pairing_led_toggle_at = now + 150000;
+        }
+    } else {
+        ble_reconnect_poll(now);
+    }
+    static uint64_t sony_retry_at = 0;
+    if (now >= sony_retry_at) {
+        for (int i = 0; i < MAX_HID_SLOTS; i++) {
+            if (hid_slots[i].used && hid_slots[i].sony_pending && !hid_slots[i].sony_full) {
+                if (sony_enable_full_report(hid_slots[i].hid_cid)) {
+                    hid_slots[i].sony_full = true;
+                    hid_slots[i].sony_pending = false;
+                } else {
+                    sony_retry_at = now + 500000;
+                }
+            }
         }
     }
 
