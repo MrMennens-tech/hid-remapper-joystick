@@ -637,6 +637,12 @@ export async function loadBtDevices() {
             const count = f[1];
             if (i >= count || f[0] !== i) break;
             const addr = f.slice(4, 10);
+            // An empty database slot is reported as 00:00:00:00:00:00. It is
+            // not a device, and forgetting it does not delete the slot.
+            if (addr.every(b => b === 0)) {
+                if (i + 1 >= count) break;
+                continue;
+            }
             const nameBytes = f.slice(10);
             const end = nameBytes.indexOf(0);
             list.push({

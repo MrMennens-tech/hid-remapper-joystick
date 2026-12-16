@@ -441,6 +441,10 @@ static void adv_maybe_name(const uint8_t* packet, const bd_addr_t addr, uint8_t 
 // stay at the index they were stored at, so a deleted slot 0 hides a bond at
 // slot 1 if you only walk 0..count-1. That walk also reported the empty slot
 // as 00:00:00:00:00:00.
+static bool le_addr_bytes_zero(const bd_addr_t addr) {
+    return ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) == 0);
+}
+
 static bool le_db_get(int index, int* addr_type, bd_addr_t addr) {
     int at = BD_ADDR_TYPE_UNKNOWN;
     sm_key_t irk;
@@ -451,7 +455,22 @@ static bool le_db_get(int index, int* addr_type, bd_addr_t addr) {
     if (at == BD_ADDR_TYPE_UNKNOWN) {
         return false;
     }
-    return ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) != 0);
+    return !le_addr_bytes_zero(addr);
+}
+
+void bt_hid_host_drop_invalid_bonds(void) {
+    int n = le_device_db_max_count();
+    for (int i = n - 1; i >= 0; i--) {
+        int at = BD_ADDR_TYPE_UNKNOWN;
+        bd_addr_t addr;
+        sm_key_t irk;
+        le_device_db_info(i, &at, addr, irk);
+        if ((at == BD_ADDR_TYPE_UNKNOWN) || le_addr_bytes_zero(addr)) {
+            // Empty slots return immediately. A stored 00:00:00:00:00:00 is
+            // removed, so the next list refresh cannot put that row back.
+            le_device_db_remove(i);
+        }
+    }
 }
 
 // Identity types are 2/3 (public/random with the 0x02 bit). The bond DB stores
@@ -470,6 +489,45 @@ static bool le_addr_is_bonded(bd_addr_type_t addr_type, const bd_addr_t addr) {
         }
     }
     return false;
+}
+
+static bool key_bytes_zero(const uint8_t* key, int n) {
+    uint8_t z = 0;
+    for (int i = 0; i < n; i++) {
+        z |= key[i];
+    }
+    return z == 0;
+}
+
+// The stack only writes a bond when the glasses also set the bonding flag.
+// SoulLink then exists in the list only while the link is up, and the
+// reconnect scan never starts because it sees no bond. Remember the address
+// ourselves once pairing has succeeded. Never call this for an address that
+// is already stored: le_device_db_add would wipe its keys.
+static void le_remember_peer(hci_con_handle_t handle) {
+    hci_connection_t* conn = hci_connection_for_handle(handle);
+    if ((conn == NULL) || !hci_is_le_connection_type(conn->address_type)) {
+        return;
+    }
+    if (le_addr_bytes_zero(conn->address)) {
+        return;
+    }
+    if (le_addr_is_bonded(conn->address_type, conn->address)) {
+        return;
+    }
+    bd_addr_type_t at = (bd_addr_type_t) (conn->address_type & 1);
+    sm_key_t irk;
+    memset(irk, 0, sizeof(irk));
+    int idx = le_device_db_add((int) at, conn->address, irk);
+    if ((idx >= 0) && (conn->link_key_type != INVALID_LINK_KEY) &&
+        !key_bytes_zero(conn->link_key, (int) sizeof(conn->link_key))) {
+        uint8_t zero_rand[8] = {};
+        sm_key_t ltk;
+        memcpy(ltk, conn->link_key, 16);
+        int key_size = conn->encryption_key_size ? conn->encryption_key_size : 16;
+        le_device_db_encryption_set(idx, 0, zero_rand, ltk, key_size, 0, 0, 1);
+    }
+    printf("BT: BLE bond saved %s type=%u idx=%d\n", bd_addr_to_str(conn->address), (unsigned) at, idx);
 }
 
 static void ble_apply_low_latency(hci_con_handle_t handle) {
@@ -668,6 +726,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
         case BTSTACK_EVENT_STATE:
             if (btstack_event_state_get_state(packet) == HCI_STATE_WORKING) {
                 bt_working = true;
+                bt_hid_host_drop_invalid_bonds();
                 uint8_t nkeys = 0;
                 btstack_link_key_iterator_t it;
                 if (gap_link_key_iterator_init(&it)) {
@@ -1233,6 +1292,7 @@ static void sm_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* pa
             handle = sm_event_pairing_complete_get_handle(packet);
             if (sm_event_pairing_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
                 printf("BT: BLE pairing OK\n");
+                le_remember_peer(handle);
                 start_hogp = true;
             } else {
                 printf("BT: BLE pairing failed 0x%02x\n", sm_event_pairing_complete_get_status(packet));
@@ -1381,6 +1441,7 @@ void bt_hid_host_clear_bonds(void) {
         }
         gap_delete_bonding((bd_addr_type_t) at, a);
     }
+    bt_hid_host_drop_invalid_bonds();
     techremap_bt_bonds_cleared();
     pairing_stop();
 }

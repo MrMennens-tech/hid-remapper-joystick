@@ -23,6 +23,9 @@ void bt_hid_host_poll(bool* got_report);
 
 void bt_hid_host_pair_new_device(void);
 void bt_hid_host_clear_bonds(void);
+// Drop LE database slots with no address. Forgetting 00:00:00:00:00:00 does
+// not match a real entry, so the empty row came back on the next refresh.
+void bt_hid_host_drop_invalid_bonds(void);
 
 bool bt_hid_host_pairing(void);
 bool bt_hid_host_hid_ready_for_addr(const bd_addr_t addr);

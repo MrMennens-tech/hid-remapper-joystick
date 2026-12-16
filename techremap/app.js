@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=21';
-import * as M from './model.js?v=21';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=21';
-import { t, tKey, setLang, lang } from './i18n.js?v=21';
+import * as Dev from './device.js?v=22';
+import * as M from './model.js?v=22';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=22';
+import { t, tKey, setLang, lang } from './i18n.js?v=22';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840', 11: 'Raspberry Pi Pico 2 W (Bluetooth)', 12: 'Raspberry Pi Pico W (Bluetooth)' };
@@ -472,7 +472,12 @@ function renderSettings() {
 // ── Bluetooth: paired devices ───────────────────────────────────────────────
 function renderBt() {
     const T = x => esc(t(x));
-    const list = S.btDevices;
+    const list = Array.isArray(S.btDevices)
+        ? S.btDevices.filter(d => {
+            if (Array.isArray(d.addr)) return d.addr.some(b => b !== 0);
+            return d.address !== '00:00:00:00:00:00';
+        })
+        : S.btDevices;
     let rows;
     if (!S.ext && !S.demo) rows = `<p class="sub">${T('Een lijst met apparaten zit alleen in de TechRemap-firmware voor Bluetooth. Koppelen en vergeten werkt wel.')}</p>`;
     else if (list === null) rows = `<p class="sub">${T('Lijst ophalen…')}</p>`;
@@ -485,7 +490,8 @@ function renderBt() {
             <div class="bt-name"><input type="text" id="bt-name-input" maxlength="18" value="${esc(d.name)}" placeholder="${T('bijv. Knop links')}" aria-label="${T('Naam voor dit apparaat')}">
             <span>${T('Laat leeg om de eigen naam van het apparaat te gebruiken.')}</span></div>
             <span class="bt-ask"><button type="button" class="btn primary" data-bt-save="${esc(d.address)}">${T('Bewaar')}</button> <button type="button" class="btn" data-bt-cancel>${T('Annuleer')}</button></span></div>`;
-        const radio = (d.addrType === 0x10) ? ' · ' + T('classic') : (d.addrType === 0 || d.addrType === 1) ? ' · ' + T('BLE') : '';
+        const ble = d.addrType === 0 || d.addrType === 1 || d.addrType === 2 || d.addrType === 3;
+        const radio = (d.addrType === 0x10) ? ' · ' + T('classic') : ble ? ' · ' + T('BLE') : '';
         return `<div class="bt-dev ${state}"><span class="lamp" aria-hidden="true"></span>
             <div class="bt-name"><b>${esc(d.name || t('Apparaat zonder naam'))}</b><span>${T(text)}${radio} · <span class="addr">${esc(d.address)}</span></span></div>
             ${S.ext || S.demo ? `<button type="button" class="xbtn" data-bt-edit="${esc(d.address)}">${T('Naam')}</button>` : ''}

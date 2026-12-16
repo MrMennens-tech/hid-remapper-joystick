@@ -285,6 +285,9 @@ static list_entry_t* list_find(uint8_t addr_type, const uint8_t addr[6]) {
 }
 
 static void list_add_conn(const bd_addr_t addr, uint8_t addr_type, bool hid_ready, void* /*ctx*/) {
+    if ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) == 0) {
+        return;
+    }
     uint8_t app_addr[6];
     bd_to_app(addr, app_addr);
     list_entry_t* e = list_find(addr_type, app_addr);
@@ -361,6 +364,11 @@ static void fill_device(uint8_t index, tr_bt_device_t* out) {
     memcpy(out->addr, e->addr, 6);
     names_lock();
     const name_entry_t* n = find_name_app(e->addr_type, e->addr, false);
+    // A name learned from an advert may be stored under the identity type (2/3)
+    // while the bond uses 0/1 for the same address.
+    if ((n == NULL) && (e->addr_type <= 3)) {
+        n = find_name_app((uint8_t) (e->addr_type ^ 2), e->addr, false);
+    }
     if (n != NULL) {
         memcpy(out->name, n->name, sizeof(out->name));
     }
@@ -598,10 +606,19 @@ bool techremap_ext_handle_set(const set_feature_t* request) {
             const tr_bt_forget_t* in = (const tr_bt_forget_t*) request->data;
             bd_addr_t bd;
             app_to_bd(in->addr, bd);
-            if (in->addr_type == TECHREMAP_BT_ADDR_TYPE_BREDR) {
+            bool zero = ((bd[0] | bd[1] | bd[2] | bd[3] | bd[4] | bd[5]) == 0);
+            // 00:00:00:00:00:00 is an empty database slot. gap_delete_bonding
+            // does not match it, so the row came back on the next refresh.
+            if (zero || (in->addr_type == BD_ADDR_TYPE_UNKNOWN)) {
+                bt_hid_host_drop_invalid_bonds();
+            } else if (in->addr_type == TECHREMAP_BT_ADDR_TYPE_BREDR) {
                 gap_drop_link_key_for_bd_addr(bd);
             } else {
                 gap_delete_bonding((bd_addr_type_t) in->addr_type, bd);
+                if (in->addr_type <= 3) {
+                    gap_delete_bonding((bd_addr_type_t) (in->addr_type & 1), bd);
+                    gap_delete_bonding((bd_addr_type_t) ((in->addr_type & 1) | 2), bd);
+                }
             }
             techremap_bt_disconnect_addr(bd);
             forget_name_app(in->addr_type, in->addr);
