@@ -147,6 +147,12 @@ static int report_q_push(const report_item_t* item) {
     // erase a button report, and a flood must not fill the queue.
     for (uint8_t i = report_q_tail; i != report_q_head; i = (uint8_t) ((i + 1) % REPORT_QUEUE_SIZE)) {
         if ((report_q[i].slot == item->slot) && (report_q[i].report_id == item->report_id)) {
+            // Classic stores every report under one marker and keeps the HID report
+            // id in the first byte. Two ids (buttons vs sticks) must not replace each other.
+            if ((item->report_id == REPORT_ID_INLINE) &&
+                ((report_q[i].len == 0) || (item->len == 0) || (report_q[i].data[0] != item->data[0]))) {
+                continue;
+            }
             report_q[i] = *item;
             critical_section_exit(&queue_crit);
             return 2;
@@ -766,18 +772,21 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     }
                     report++;
                     report_len--;
-                    if ((report_len == 0) || (report_len > 64)) {
-                        if (report_len > 64) {
-                            __atomic_fetch_add(&stat_dropped, 1, __ATOMIC_RELAXED);
-                        }
+                    if (report_len == 0) {
                         break;
+                    }
+                    // Sony classic input (report 0x31) is 78 bytes. The old 64-byte cap
+                    // dropped every one of those, which looks like a dead or stuttering stick.
+                    if (report_len > HID_REPORT_BYTES) {
+                        report_len = HID_REPORT_BYTES;
+                        __atomic_fetch_add(&stat_truncated, 1, __ATOMIC_RELAXED);
                     }
                     report_item_t item = {};
                     item.slot = (uint8_t) slot;
                     item.report_id = REPORT_ID_INLINE;
                     item.len = (uint8_t) report_len;
                     memcpy(item.data, report, report_len);
-                    note_report(report_q_push(&item), REPORT_ID_INLINE, item.len);
+                    note_report(report_q_push(&item), report[0], item.len);
                     break;
                 }
 

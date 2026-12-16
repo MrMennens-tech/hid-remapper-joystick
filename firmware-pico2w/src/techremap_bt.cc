@@ -550,6 +550,7 @@ bool techremap_ext_handle_set(const set_feature_t* request) {
     switch (request->command) {
         case ConfigCommand::TR_GET_INFO:
         case ConfigCommand::TR_GET_LED:
+        case ConfigCommand::TR_BT_GET_STATS:
             return true;
         case ConfigCommand::TR_SET_LED:
             memcpy(&led, request->data, sizeof(led));
