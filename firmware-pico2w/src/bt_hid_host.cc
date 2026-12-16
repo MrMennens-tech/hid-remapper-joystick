@@ -36,6 +36,18 @@
 #define COD_MAJOR_PERIPHERAL 0x05
 #define PAIRING_TIMEOUT_US (60ULL * 1000000ULL)
 
+// HID-friendly LE link: match nRF TechRemap host (7.5 ms). BTstack defaults are
+// 10–30 ms with slave latency 4, which feels laggy on gamepads like PS Access.
+// Units: scan 0.625 ms, interval 1.25 ms, supervision 10 ms, CE length 0.625 ms.
+#define BLE_CONN_SCAN_INTERVAL 96   // 60 ms
+#define BLE_CONN_SCAN_WINDOW 48     // 30 ms
+#define BLE_CONN_INTERVAL_MIN 6     // 7.5 ms
+#define BLE_CONN_INTERVAL_MAX 6     // 7.5 ms
+#define BLE_CONN_LATENCY 0
+#define BLE_CONN_SUPERVISION 400    // 4 s
+#define BLE_CONN_CE_MIN 0
+#define BLE_CONN_CE_MAX 16          // 10 ms
+
 static uint8_t hid_descriptor_storage[HID_DESCRIPTOR_STORAGE_SIZE];
 static uint8_t ble_hid_descriptor_storage[BLE_HID_DESCRIPTOR_STORAGE_SIZE];
 static btstack_packet_callback_registration_t hci_event_callback_registration;
@@ -346,6 +358,35 @@ static bool le_addr_is_bonded(bd_addr_type_t addr_type, const bd_addr_t addr) {
     return false;
 }
 
+static int ble_connected_count(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_BLE)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static void ble_apply_low_latency(hci_con_handle_t handle) {
+    if (handle == HCI_CON_HANDLE_INVALID) {
+        return;
+    }
+    // Central can push HCI LE Connection Update directly.
+    gap_update_connection_parameters(handle, BLE_CONN_INTERVAL_MIN, BLE_CONN_INTERVAL_MAX,
+                                     BLE_CONN_LATENCY, BLE_CONN_SUPERVISION);
+}
+
+static void schedule_ble_rescan(uint64_t delay_us) {
+    // CYW43439: LE scan while a HID link is up destroys report latency. Only
+    // background-scan when no BLE slot is active (reconnect after disconnect).
+    if (pairing_active || ble_connect_pending || (ble_connected_count() > 0)) {
+        ble_rescan_at = 0;
+        return;
+    }
+    ble_rescan_at = time_us_64() + delay_us;
+}
+
 static void le_scan_stop() {
     if (le_scan_active) {
         gap_stop_scan();
@@ -370,8 +411,8 @@ static void pairing_stop() {
     pairing_until = 0;
     gap_discoverable_control(0);
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0);
-    // Resume passive LE scan for bonded reconnects.
-    ble_rescan_at = time_us_64() + 500000;
+    // Resume passive LE scan for bonded reconnects (only if no BLE link is up).
+    schedule_ble_rescan(500000);
 }
 
 static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size);
@@ -438,7 +479,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     printf("BT: BLE bond %s type=%d\n", bd_addr_to_str(a), at);
                 }
                 printf("BT: HCI working, %u classic + %d BLE bond(s)\n", nkeys, nle);
-                ble_rescan_at = time_us_64() + 1000000;
+                schedule_ble_rescan(1000000);
             }
             break;
 
@@ -554,9 +595,23 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 ble_connect_pending = false;
                 ble_pending_handle = HCI_CON_HANDLE_INVALID;
             }
-            ble_rescan_at = time_us_64() + 500000;
+            schedule_ble_rescan(500000);
             break;
         }
+
+        case HCI_EVENT_LE_META:
+            if (hci_event_le_meta_get_subevent_code(packet) == HCI_SUBEVENT_LE_CONNECTION_UPDATE_COMPLETE) {
+                uint8_t up_st = hci_subevent_le_connection_update_complete_get_status(packet);
+                uint16_t interval = hci_subevent_le_connection_update_complete_get_conn_interval(packet);
+                uint16_t latency = hci_subevent_le_connection_update_complete_get_conn_latency(packet);
+                printf("BT: LE conn update status=0x%02x interval=%u (%u.%02ums) latency=%u\n", up_st, interval,
+                       (unsigned) ((interval * 125u) / 100u), (unsigned) ((interval * 125u) % 100u), latency);
+                // If the peripheral negotiated something slower than ~15 ms, push again.
+                if ((up_st == ERROR_CODE_SUCCESS) && (interval > 12)) {
+                    ble_apply_low_latency(hci_subevent_le_connection_update_complete_get_connection_handle(packet));
+                }
+            }
+            break;
 
         case HCI_EVENT_META_GAP:
             if (hci_event_gap_meta_get_subevent_code(packet) != GAP_SUBEVENT_LE_CONNECTION_COMPLETE) {
@@ -569,7 +624,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 if (pairing_active) {
                     pairing_stop();
                 } else {
-                    ble_rescan_at = time_us_64() + 1000000;
+                    schedule_ble_rescan(1000000);
                 }
                 break;
             }
@@ -577,8 +632,13 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
                 gap_subevent_le_connection_complete_get_peer_address(packet, event_addr);
                 bd_addr_type_t at = (bd_addr_type_t) gap_subevent_le_connection_complete_get_peer_address_type(packet);
+                uint16_t interval = gap_subevent_le_connection_complete_get_conn_interval(packet);
+                uint16_t latency = gap_subevent_le_connection_complete_get_conn_latency(packet);
                 ble_pending_handle = handle;
                 ble_connect_pending = true;
+                // Stop any background scan for the duration of this HID link.
+                le_scan_stop();
+                ble_rescan_at = 0;
                 int slot = slot_alloc(SLOT_BLE, event_addr, (uint8_t) at);
                 if (slot < 0) {
                     gap_disconnect(handle);
@@ -586,7 +646,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     break;
                 }
                 hid_slots[slot].con_handle = handle;
-                printf("BT: LE connected slot=%d %s — pairing/encrypt\n", slot, bd_addr_to_str(event_addr));
+                printf("BT: LE connected slot=%d %s interval=%u (%u.%02ums) latency=%u — pairing/encrypt\n", slot,
+                       bd_addr_to_str(event_addr), interval, (unsigned) ((interval * 125u) / 100u),
+                       (unsigned) ((interval * 125u) % 100u), latency);
+                ble_apply_low_latency(handle);
                 sm_request_pairing(handle);
             }
             break;
@@ -752,6 +815,8 @@ static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint
             if (pairing_active) {
                 pairing_stop();
             }
+            // Re-assert low latency after GATT/HOGP setup (pairing can leave slow params).
+            ble_apply_low_latency(hid_slots[slot].con_handle);
             uint8_t num = gattservice_subevent_hid_service_connected_get_num_instances(packet);
             printf("BT: HOGP ready slot=%d services=%u\n", slot, num);
             // Use first HID service's report map as descriptor.
@@ -804,7 +869,7 @@ static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint
                 event_q_push(ConnEventKind::Disconnected, (uint8_t) slot);
                 slot_free(slot);
             }
-            ble_rescan_at = time_us_64() + 500000;
+            schedule_ble_rescan(500000);
             break;
         }
 
@@ -907,6 +972,22 @@ void bt_hid_host_init(void) {
     gap_set_default_link_policy_settings(LM_LINK_POLICY_ENABLE_SNIFF_MODE | LM_LINK_POLICY_ENABLE_ROLE_SWITCH);
     hci_set_master_slave_policy(HCI_ROLE_MASTER);
 
+    // Prefer a tight LE connection for HID; reject peripheral requests that would feel laggy.
+    gap_set_connection_parameters(BLE_CONN_SCAN_INTERVAL, BLE_CONN_SCAN_WINDOW, BLE_CONN_INTERVAL_MIN,
+                                 BLE_CONN_INTERVAL_MAX, BLE_CONN_LATENCY, BLE_CONN_SUPERVISION, BLE_CONN_CE_MIN,
+                                 BLE_CONN_CE_MAX);
+    {
+        le_connection_parameter_range_t range;
+        gap_get_connection_parameter_range(&range);
+        range.le_conn_interval_min = BLE_CONN_INTERVAL_MIN;
+        range.le_conn_interval_max = 12;  // allow up to 15 ms if controller insists
+        range.le_conn_latency_min = 0;
+        range.le_conn_latency_max = 4;
+        range.le_supervision_timeout_min = 100;
+        range.le_supervision_timeout_max = 3200;
+        gap_set_connection_parameter_range(&range);
+    }
+
     gap_set_local_name("MT Bluetooth Hub");
     gap_discoverable_control(0);
     gap_connectable_control(1);
@@ -1005,7 +1086,7 @@ void bt_hid_host_foreach_connected(techremap_bt_conn_cb_t cb, void* ctx) {
 }
 
 void bt_hid_host_rescan(void) {
-    ble_rescan_at = time_us_64() + 200000;
+    schedule_ble_rescan(200000);
 }
 
 void bt_hid_host_poll(bool* got_report) {
@@ -1022,7 +1103,8 @@ void bt_hid_host_poll(bool* got_report) {
             cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, pairing_led_state);
             pairing_led_toggle_at = now + 150000;
         }
-    } else if ((ble_rescan_at != 0) && (now >= ble_rescan_at) && !le_scan_active && !ble_connect_pending) {
+    } else if ((ble_rescan_at != 0) && (now >= ble_rescan_at) && !le_scan_active && !ble_connect_pending &&
+               (ble_connected_count() == 0)) {
         ble_rescan_at = 0;
         if (le_device_db_count() > 0) {
             le_scan_start(false);
