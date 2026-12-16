@@ -43,6 +43,7 @@ const EN = {
     'Knippert snel wit: het bordje zoekt een nieuw apparaat om te koppelen.': 'Blinks white quickly: the board is looking for a new device to pair.',
     'Deze firmware leest geen pinnen uit.': 'This firmware does not read any pins.',
     'Naam voor {pin}': 'Name for {pin}',
+    'Apparaat {n}: in je koppelingen heet dit bijvoorbeeld “Linker stick · {n}”.': 'Device {n}: in your assignments it shows as e.g. “Left stick · {n}”.',
     'Positie vasthouden': 'Hold position',
     'Voor een muis of hoofdmuis (zoals een bril): de stick blijft staan waar je hem naartoe beweegt, in plaats van terug te springen.': 'For a mouse or head mouse (like glasses): the stick stays where you move it, instead of springing back.',
     'Terug naar het midden': 'Back to the middle',

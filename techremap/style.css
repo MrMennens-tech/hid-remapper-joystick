@@ -327,3 +327,4 @@ a.btn { text-decoration: none; display: inline-block; }
 .bt-name input { font: inherit; font-weight: 600; padding: 6px 10px; border: 1px solid var(--border-hi); border-radius: 8px; background: var(--bg, transparent); color: inherit; max-width: 260px; margin-bottom: 3px; }
 .hold-opt { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
 .hold-opt input { margin-top: 3px; flex: none; }
+.bt-port { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 5px; margin-right: 8px; border-radius: 10px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 700; vertical-align: 1px; }

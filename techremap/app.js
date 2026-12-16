@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=23';
-import * as M from './model.js?v=23';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=23';
-import { t, tKey, setLang, lang } from './i18n.js?v=23';
+import * as Dev from './device.js?v=24';
+import * as M from './model.js?v=24';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=24';
+import { t, tKey, setLang, lang } from './i18n.js?v=24';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840', 11: 'Raspberry Pi Pico 2 W (Bluetooth)', 12: 'Raspberry Pi Pico W (Bluetooth)' };
@@ -505,7 +505,7 @@ function renderBt() {
         const ble = d.addrType === 0 || d.addrType === 1 || d.addrType === 2 || d.addrType === 3;
         const radio = (d.addrType === 0x10) ? ' · ' + T('classic') : ble ? ' · ' + T('BLE') : '';
         return `<div class="bt-dev ${state}"><span class="lamp" aria-hidden="true"></span>
-            <div class="bt-name"><b>${esc(d.name || t('Apparaat zonder naam'))}</b><span>${T(text)}${radio} · <span class="addr">${esc(d.address)}</span></span></div>
+            <div class="bt-name"><b>${d.port ? `<span class="bt-port" title="${esc(t('Apparaat {n}: in je koppelingen heet dit bijvoorbeeld “Linker stick · {n}”.', { n: d.port }))}">${d.port}</span>` : ''}${esc(d.name || t('Apparaat zonder naam'))}</b><span>${T(text)}${radio} · <span class="addr">${esc(d.address)}</span></span></div>
             ${S.ext || S.demo ? `<button type="button" class="xbtn" data-bt-edit="${esc(d.address)}">${T('Naam')}</button>` : ''}
             ${d.paired || d.connected ? (ask
                 ? `<span class="bt-ask">${T('Zeker weten?')} <button type="button" class="btn danger" data-bt-forget="${esc(d.address)}">${T('Ja, vergeet')}</button> <button type="button" class="btn" data-bt-cancel>${T('Nee')}</button></span>`
@@ -621,8 +621,8 @@ function saveBtName(address) {
     btAction(Dev.setBtName(d, name), name ? t('Naam bewaard.') : t('Het apparaat krijgt weer zijn eigen naam.'));
 }
 const DEMO_BT = [
-    { name: 'Xbox Adaptive Joystick', address: 'C4:6A:12:9B:30:01', connected: true, paired: true, ready: true },
-    { name: 'BT-knop', address: 'E8:11:42:07:AA:5C', connected: false, paired: true, ready: false },
+    { name: 'Xbox Adaptive Joystick', address: 'C4:6A:12:9B:30:01', connected: true, paired: true, ready: true, port: 1 },
+    { name: 'BT-knop', address: 'E8:11:42:07:AA:5C', connected: false, paired: true, ready: false, port: 2 },
 ];
 
 function render() {

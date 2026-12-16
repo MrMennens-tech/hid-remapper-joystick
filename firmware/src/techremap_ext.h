@@ -64,6 +64,7 @@ struct __attribute__((packed)) tr_pin_name_t {
 #define TECHREMAP_BT_CONNECTED 0x01  // a Bluetooth connection is up
 #define TECHREMAP_BT_PAIRED 0x02     // remembered; reconnects by itself
 #define TECHREMAP_BT_READY 0x04      // its inputs are coming in
+#define TECHREMAP_BT_PORT_SHIFT 4    // flags bits 4-7: the device's fixed number (hub port), 0 = none yet
 struct __attribute__((packed)) tr_bt_device_t {
     uint8_t index;
     uint8_t count;

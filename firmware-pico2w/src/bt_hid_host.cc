@@ -1589,14 +1589,18 @@ void bt_hid_host_poll(bool* got_report) {
     while (desc_q_pop(&desc)) {
         uint16_t interface = (uint16_t) (desc.slot << 8);
         parse_descriptor(desc.vid, desc.pid, desc.data, desc.len, interface, 0);
-        // Distinct hub_port per slot (like nRF bond index) so devices don't overwrite
-        // each other's analog state on hub_port 0.
-        device_connected_callback(interface, desc.vid, desc.pid, (uint8_t) (desc.slot + 1));
+        // Each device keeps its own hub port (its device number in the app), also
+        // when the devices connect in another order after a power cycle.
+        uint8_t hub_port = (uint8_t) (desc.slot + 1);
+        if (desc.slot < MAX_HID_SLOTS) {
+            hub_port = techremap_bt_device_port(hid_slots[desc.slot].addr, hid_slots[desc.slot].addr_type, hub_port);
+        }
+        device_connected_callback(interface, desc.vid, desc.pid, hub_port);
         if (desc.slot < MAX_HID_SLOTS) {
             hid_slots[desc.slot].ready = true;
         }
         printf("BT: descriptor parsed slot=%d vid=%04x pid=%04x len=%u report_ids=%d hub=%u\n", desc.slot, desc.vid,
-               desc.pid, desc.len, has_report_id_theirs[interface] ? 1 : 0, (unsigned) (desc.slot + 1));
+               desc.pid, desc.len, has_report_id_theirs[interface] ? 1 : 0, (unsigned) hub_port);
         sony_decide_mode(desc.slot);
         if ((desc.slot < MAX_HID_SLOTS) && (hid_slots[desc.slot].kind == SLOT_CLASSIC) &&
             (hid_slots[desc.slot].sniff_tries == 0)) {

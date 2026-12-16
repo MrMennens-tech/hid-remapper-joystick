@@ -60,6 +60,7 @@ struct __attribute__((packed)) name_persist_t {
 struct name_entry_t {
     bool used;
     bool custom;
+    uint8_t port;  // fixed device number (hub port 1-15) once it has connected; 0 = none yet
     uint8_t addr_type;
     uint8_t addr[6];  // LSB first
     char name[TECHREMAP_BT_NAME_LEN];
@@ -143,6 +144,46 @@ void techremap_bt_device_named(const bd_addr_t addr, uint8_t addr_type, const ch
     names_unlock();
 }
 
+// A device keeps the same number (the hub port the remapper sees) every time it
+// connects, whatever the order: mappings for "device 1" stay with that device.
+// The number is given on its first connection (the lowest free one) and is
+// stored with its name; forgetting the device frees it.
+uint8_t techremap_bt_device_port(const bd_addr_t addr, uint8_t addr_type, uint8_t fallback) {
+    uint8_t app_addr[6];
+    bd_to_app(addr, app_addr);
+    uint8_t port = fallback;
+    names_lock();
+    name_entry_t* e = find_name_app(addr_type, app_addr, false);
+    if ((e == NULL) && (addr_type <= 3)) {
+        e = find_name_app((uint8_t) (addr_type ^ 2), app_addr, false);  // identity vs. public/random type
+    }
+    if (e == NULL) {
+        e = find_name_app(addr_type, app_addr, true);
+    }
+    if (e != NULL) {
+        if (e->port == 0) {
+            uint32_t taken = 0;
+            for (auto const& o : names) {
+                if (o.used && o.port) {
+                    taken |= 1u << o.port;
+                }
+            }
+            for (uint8_t p = 1; p <= TECHREMAP_BT_MAX_PORT; p++) {
+                if (!(taken & (1u << p))) {
+                    e->port = p;
+                    ext_persist_pending = true;
+                    break;
+                }
+            }
+        }
+        if (e->port) {
+            port = e->port;
+        }
+    }
+    names_unlock();
+    return port;
+}
+
 void techremap_bt_bonds_cleared() {
     names_lock();
     for (auto& e : names) {
@@ -165,6 +206,8 @@ struct __attribute__((packed)) tr_persist_t {
     char pin_names[TECHREMAP_NPINS][TECHREMAP_PIN_NAME_LEN];
     uint32_t analog_mask;
     name_persist_t names[TECHREMAP_BT_MAX_NAMES];
+    // Added after names so older sectors (zeros here) still load: 0 = no number yet.
+    uint8_t name_ports[TECHREMAP_BT_MAX_NAMES];
 };
 
 static tr_led_t led = {
@@ -208,6 +251,7 @@ static void load_from_sector(const uint8_t* flash_sector) {
                 names[i].addr_type = stored->names[i].addr_type;
                 memcpy(names[i].addr, stored->names[i].addr, 6);
                 memcpy(names[i].name, stored->names[i].name, TECHREMAP_BT_NAME_LEN);
+                names[i].port = (stored->name_ports[i] <= TECHREMAP_BT_MAX_PORT) ? stored->name_ports[i] : 0;
             }
         }
     }
@@ -248,6 +292,7 @@ void techremap_ext_persist() {
             memcpy(out->names[i].addr, names[i].addr, 6);
             out->names[i].custom = names[i].custom ? 1 : 0;
             memcpy(out->names[i].name, names[i].name, TECHREMAP_BT_NAME_LEN);
+            out->name_ports[i] = names[i].port;
         }
     }
     names_unlock();
@@ -359,7 +404,7 @@ static void fill_device(uint8_t index, tr_bt_device_t* out) {
         return;
     }
     const list_entry_t* e = &list[index];
-    out->flags = e->flags;
+    out->flags = e->flags & 0x0F;
     out->addr_type = e->addr_type;
     memcpy(out->addr, e->addr, 6);
     names_lock();
@@ -371,6 +416,7 @@ static void fill_device(uint8_t index, tr_bt_device_t* out) {
     }
     if (n != NULL) {
         memcpy(out->name, n->name, sizeof(out->name));
+        out->flags |= (uint8_t) (n->port << TECHREMAP_BT_PORT_SHIFT);
     }
     names_unlock();
 }

@@ -650,6 +650,7 @@ export async function loadBtDevices() {
                 address: addr.slice().reverse().map(b => b.toString(16).padStart(2, '0')).join(':').toUpperCase(),
                 addrType: f[3], addr,
                 connected: !!(f[2] & 1), paired: !!(f[2] & 2), ready: !!(f[2] & 4),
+                port: f[2] >> 4,   // fixed device number (hub port); 0 on firmware without it
             });
             if (i + 1 >= count) break;
         }

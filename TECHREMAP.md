@@ -91,6 +91,14 @@ devices use `addr_type` `0x10` in `TR_BT_GET_DEVICE`; BLE uses `0`/`1`
 (public/random). Analog usages use pin number N (`0xFFF8000N`), same
 convention as the nRF Bluetooth boards.
 
+**Device numbers:** every device gets a fixed number (the hub port the remapper
+sees, 1-15) on its first connection: the lowest free one. It is stored with
+the device's name in the TechRemap flash sector and used on every later
+connection, whatever order the devices connect in, so mappings for "device 2"
+stay with that device. Forgetting the device frees its number. The number is
+reported in `tr_bt_device_t.flags` bits 4-7 (`TECHREMAP_BT_PORT_SHIFT`); the
+app shows it in the Bluetooth tab and as "Left stick · 2" in assignments.
+
 **Pairing:** app button / GP15 starts classic inquiry **and** BLE scan (~60 s).
 Bonded classic devices reconnect as the host (dongle stays connectable). BLE
 LE scan runs only during an explicit “pair new device” window (app button /
