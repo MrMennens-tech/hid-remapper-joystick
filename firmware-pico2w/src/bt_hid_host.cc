@@ -22,6 +22,7 @@
 
 #include "bt_hid_host.h"
 #include "descriptor_parser.h"
+#include "globals.h"
 #include "remapper.h"
 #include "techremap_bt.h"
 
@@ -31,6 +32,7 @@
 #define REPORT_QUEUE_SIZE 32
 #define DESC_QUEUE_SIZE 4
 #define EVENT_QUEUE_SIZE 8
+#define HID_REPORT_BYTES 64
 
 #define INQUIRY_DURATION_UNITS 47  // ~60 s (units of 1.28 s)
 #define COD_MAJOR_PERIPHERAL 0x05
@@ -96,10 +98,15 @@ static inquiry_id_t inquiry_ids[8];
 static uint64_t pairing_led_toggle_at = 0;
 static bool pairing_led_state = false;
 
+// Classic keeps the HID report-ID byte in `data` (after the 0xa1 header).
+// BLE stores payload without BTstack's prefix; `report_id` is restored at poll.
+#define REPORT_ID_INLINE 0xFF
+
 struct report_item_t {
     uint8_t slot;
+    uint8_t report_id;
     uint8_t len;
-    uint8_t data[64];
+    uint8_t data[HID_REPORT_BYTES];
 };
 
 struct desc_item_t {
@@ -107,7 +114,7 @@ struct desc_item_t {
     uint16_t vid;
     uint16_t pid;
     uint16_t len;
-    uint8_t data[512];
+    uint8_t data[1024];
 };
 
 enum class ConnEventKind : uint8_t {
@@ -133,6 +140,15 @@ static volatile uint8_t event_q_tail = 0;
 
 static bool report_q_push(const report_item_t* item) {
     critical_section_enter_blocking(&queue_crit);
+    // Keep only the latest report per slot. BLE gamepads flood notifications and
+    // would otherwise starve classic HID + WebHID on the CYW43439.
+    for (uint8_t i = report_q_tail; i != report_q_head; i = (uint8_t) ((i + 1) % REPORT_QUEUE_SIZE)) {
+        if (report_q[i].slot == item->slot) {
+            report_q[i] = *item;
+            critical_section_exit(&queue_crit);
+            return true;
+        }
+    }
     uint8_t next = (uint8_t) ((report_q_head + 1) % REPORT_QUEUE_SIZE);
     if (next == report_q_tail) {
         critical_section_exit(&queue_crit);
@@ -718,6 +734,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     }
                     report_item_t item = {};
                     item.slot = (uint8_t) slot;
+                    item.report_id = REPORT_ID_INLINE;
                     item.len = (uint8_t) report_len;
                     memcpy(item.data, report, report_len);
                     report_q_push(&item);
@@ -812,17 +829,20 @@ static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint
             uint8_t report_id = gattservice_subevent_hid_report_get_report_id(packet);
             const uint8_t* report = gattservice_subevent_hid_report_get_report(packet);
             uint16_t report_len = gattservice_subevent_hid_report_get_report_len(packet);
-            // BTstack prepends report_id; strip leading 0 when descriptor has no IDs
-            // (same fix as nRF TechRemap BLE path).
-            if ((report_len >= 1) && (report_id == 0) && (report[0] == 0)) {
+            // BTstack always prefixes the GATT report_id as the first payload byte.
+            // Strip it here; re-apply at poll time only if the HID descriptor uses IDs.
+            // (Keeping a non-zero prefix when the map has no Report ID tags shifts every
+            // field by one byte — classic+BLE sticks then appear to move together.)
+            if ((report_len >= 1) && (report[0] == report_id)) {
                 report++;
                 report_len--;
             }
-            if ((report_len == 0) || (report_len > 64)) {
+            if ((report_len == 0) || (report_len > HID_REPORT_BYTES)) {
                 break;
             }
             report_item_t item = {};
             item.slot = (uint8_t) slot;
+            item.report_id = report_id;
             item.len = (uint8_t) report_len;
             memcpy(item.data, report, report_len);
             report_q_push(&item);
@@ -1075,7 +1095,9 @@ void bt_hid_host_poll(bool* got_report) {
     while (desc_q_pop(&desc)) {
         uint16_t interface = (uint16_t) (desc.slot << 8);
         parse_descriptor(desc.vid, desc.pid, desc.data, desc.len, interface, 0);
-        device_connected_callback(interface, desc.vid, desc.pid, 0);
+        // Distinct hub_port per slot (like nRF bond index) so devices don't overwrite
+        // each other's analog state on hub_port 0.
+        device_connected_callback(interface, desc.vid, desc.pid, (uint8_t) (desc.slot + 1));
         if (desc.slot < MAX_HID_SLOTS) {
             hid_slots[desc.slot].ready = true;
         }
@@ -1092,7 +1114,24 @@ void bt_hid_host_poll(bool* got_report) {
 
     report_item_t rep;
     while (report_q_pop(&rep)) {
-        handle_received_report(rep.data, rep.len, (uint16_t) (rep.slot << 8));
+        uint16_t interface = (uint16_t) (rep.slot << 8);
+        if (rep.report_id == REPORT_ID_INLINE) {
+            handle_received_report(rep.data, rep.len, interface, 0);
+        } else {
+            bool has_id = has_report_id_theirs.count(interface) && has_report_id_theirs[interface];
+            if (has_id) {
+                if (rep.report_id != 0) {
+                    handle_received_report(rep.data, rep.len, interface, rep.report_id);
+                } else {
+                    uint8_t buf[HID_REPORT_BYTES + 1];
+                    buf[0] = 0;
+                    memcpy(buf + 1, rep.data, rep.len);
+                    handle_received_report(buf, (int) rep.len + 1, interface, 0);
+                }
+            } else {
+                handle_received_report(rep.data, rep.len, interface, 0);
+            }
+        }
         *got_report = true;
     }
 }
