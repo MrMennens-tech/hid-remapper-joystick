@@ -77,6 +77,10 @@ struct hid_slot_t {
     uint16_t pid;
     bool sony_full;     // classic Sony: asked the pad to send the full BT report
     bool sony_pending;  // descriptor has report 0x31; enable not sent yet
+    // 0 undecided, 1 parse 0x31 as-is, 2 drop the BT sequence byte and keep id 0x31,
+    // 3 drop the sequence byte and present the report as 0x01, 4 do not switch.
+    uint8_t sony_mode;
+    volatile bool sony_seen_31;  // a full 0x31 report has actually arrived
 };
 
 static hid_slot_t hid_slots[MAX_HID_SLOTS];
@@ -829,6 +833,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                         hid_slots[slot].ready = false;
                         hid_slots[slot].sony_full = false;
                         hid_slots[slot].sony_pending = false;
+                        hid_slots[slot].sony_mode = 0;
+                        hid_slots[slot].sony_seen_31 = false;
                     }
                     if (hid_cid == pending_connect_cid) {
                         pending_connect_cid = 0;
@@ -883,9 +889,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     if (report_len == 0) {
                         break;
                     }
-                    // Once the full report is enabled, the leftover 10-byte 0x01
-                    // flood is not stick data. Drop it so it cannot overwrite 0x31.
-                    if (hid_slots[slot].sony_full && (report[0] == 0x01) && (report_len <= 10)) {
+                    // Drop the 10-byte 0x01 flood only after a real 0x31 report has
+                    // arrived. Dropping it earlier mutes the pad when the switch
+                    // never happens or the full report is not in the HID map.
+                    if (hid_slots[slot].sony_seen_31 && (report[0] == 0x01) && (report_len <= 10)) {
                         break;
                     }
                     // Sony classic input (report 0x31) is 78 bytes. The old 64-byte cap
@@ -1248,6 +1255,87 @@ void bt_hid_host_rescan(void) {
     // Intentionally empty: LE scan must never run outside an explicit pair window.
 }
 
+static bool input_report_mapped(uint16_t interface, uint8_t report_id) {
+    auto dev = their_usages.find(interface);
+    if (dev == their_usages.end()) {
+        return false;
+    }
+    auto rid = dev->second.find(report_id);
+    return (rid != dev->second.end()) && !rid->second.empty();
+}
+
+// Bit position of the first stick (X..Rz) in an input report, or -1.
+static int stick_bitpos(uint16_t interface, uint8_t report_id) {
+    auto dev = their_usages.find(interface);
+    if (dev == their_usages.end()) {
+        return -1;
+    }
+    auto rid = dev->second.find(report_id);
+    if ((rid == dev->second.end()) || rid->second.empty()) {
+        return -1;
+    }
+    int best = -1;
+    for (auto const& entry : rid->second) {
+        uint32_t usage = entry.first;
+        uint16_t u = (uint16_t) (usage & 0xFFFF);
+        if (((usage >> 16) == 1) && (u >= 0x30) && (u <= 0x35) && !entry.second.is_array) {
+            if ((best < 0) || ((int) entry.second.bitpos < best)) {
+                best = (int) entry.second.bitpos;
+            }
+        }
+    }
+    return best;
+}
+
+// Bluetooth report 0x31 is [id][sequence][same bytes as USB report 0x01...].
+// The SDP map sometimes describes 0x31 with that extra byte, sometimes only
+// describes the short 0x01 report. Pick a presentation that the parser can read.
+static void sony_decide_mode(int slot) {
+    if ((slot < 0) || (slot >= MAX_HID_SLOTS) || (hid_slots[slot].sony_mode != 0)) {
+        return;
+    }
+    if (!hid_slots[slot].sony_pending && !hid_slots[slot].sony_full) {
+        return;
+    }
+    uint16_t interface = (uint16_t) (slot << 8);
+    int axis31 = stick_bitpos(interface, 0x31);
+    if (input_report_mapped(interface, 0x31) && (axis31 >= 8)) {
+        hid_slots[slot].sony_mode = 1;
+    } else if (axis31 >= 0) {
+        hid_slots[slot].sony_mode = 2;
+    } else if (input_report_mapped(interface, 0x01)) {
+        hid_slots[slot].sony_mode = 3;
+    } else {
+        hid_slots[slot].sony_mode = 4;
+        hid_slots[slot].sony_pending = false;
+    }
+    printf("BT: Sony present mode=%u slot=%d axis31=%d\n", hid_slots[slot].sony_mode, slot, axis31);
+}
+
+static void sony_present_report(report_item_t* rep) {
+    if ((rep->report_id != REPORT_ID_INLINE) || (rep->len < 3) || (rep->data[0] != 0x31)) {
+        return;
+    }
+    int slot = rep->slot;
+    if ((slot < 0) || (slot >= MAX_HID_SLOTS)) {
+        return;
+    }
+    if (hid_slots[slot].sony_mode == 0) {
+        sony_decide_mode(slot);
+    }
+    uint8_t mode = hid_slots[slot].sony_mode;
+    if ((mode == 2) || (mode == 3)) {
+        memmove(rep->data + 1, rep->data + 2, (size_t) rep->len - 2);
+        rep->len--;
+        if (mode == 3) {
+            rep->data[0] = 0x01;
+        }
+    }
+    if ((mode >= 1) && (mode <= 3)) {
+        hid_slots[slot].sony_seen_31 = true;
+    }
+}
+
 void bt_hid_host_poll(bool* got_report) {
     *got_report = false;
 
@@ -1265,20 +1353,6 @@ void bt_hid_host_poll(bool* got_report) {
     } else {
         ble_reconnect_poll(now);
     }
-    static uint64_t sony_retry_at = 0;
-    if (now >= sony_retry_at) {
-        for (int i = 0; i < MAX_HID_SLOTS; i++) {
-            if (hid_slots[i].used && hid_slots[i].sony_pending && !hid_slots[i].sony_full) {
-                if (sony_enable_full_report(hid_slots[i].hid_cid)) {
-                    hid_slots[i].sony_full = true;
-                    hid_slots[i].sony_pending = false;
-                } else {
-                    sony_retry_at = now + 500000;
-                }
-            }
-        }
-    }
-
     desc_item_t desc;
     while (desc_q_pop(&desc)) {
         uint16_t interface = (uint16_t) (desc.slot << 8);
@@ -1291,6 +1365,24 @@ void bt_hid_host_poll(bool* got_report) {
         }
         printf("BT: descriptor parsed slot=%d vid=%04x pid=%04x len=%u report_ids=%d hub=%u\n", desc.slot, desc.vid,
                desc.pid, desc.len, has_report_id_theirs[interface] ? 1 : 0, (unsigned) (desc.slot + 1));
+        sony_decide_mode(desc.slot);
+    }
+
+    static uint64_t sony_retry_at = 0;
+    if (now >= sony_retry_at) {
+        bool want_enable = false;
+        for (int i = 0; i < MAX_HID_SLOTS; i++) {
+            uint8_t mode = hid_slots[i].sony_mode;
+            if (hid_slots[i].used && (mode >= 1) && (mode <= 3) && !hid_slots[i].sony_seen_31) {
+                want_enable = true;
+                if (sony_enable_full_report(hid_slots[i].hid_cid)) {
+                    hid_slots[i].sony_full = true;
+                }
+            }
+        }
+        if (want_enable) {
+            sony_retry_at = now + 500000;
+        }
     }
 
     conn_event_t ev;
@@ -1304,6 +1396,7 @@ void bt_hid_host_poll(bool* got_report) {
     report_item_t rep;
     while (report_q_pop(&rep)) {
         uint16_t interface = (uint16_t) (rep.slot << 8);
+        sony_present_report(&rep);
         if (rep.report_id == REPORT_ID_INLINE) {
             handle_received_report(rep.data, rep.len, interface, 0);
         } else {
