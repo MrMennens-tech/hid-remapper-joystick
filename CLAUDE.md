@@ -102,11 +102,11 @@ Needs pico-sdk with `lib/btstack`, `lib/cyw43-driver`, and `lib/mbedtls` submodu
 
 ```bash
 cd firmware-pico2w && mkdir build && cd build
-cmake -DPICO_BOARD=pico2_w ..
-make techremap_pico2w
+cmake -DPICO_BOARD=pico_w ..     # board ID 12, or pico2_w for ID 11
+make
 ```
 
-Board ID 11 in TechRemap. See `PICO2W-HANDOFF.md`, `TECHREMAP.md`, and `docs/BTSTACK-LICENSE.md`.
+See `PICO2W-HANDOFF.md`, `TECHREMAP.md`, and `docs/BTSTACK-LICENSE.md`.
 
 ## Config JSON format
 

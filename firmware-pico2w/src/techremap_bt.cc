@@ -31,7 +31,7 @@
 #define ADC_USAGE_PAGE 0xFFF80000
 
 #ifndef TECHREMAP_BOARD_ID
-#define TECHREMAP_BOARD_ID TECHREMAP_BOARD_PICO2W
+#define TECHREMAP_BOARD_ID TECHREMAP_BOARD_PICOW
 #endif
 
 // BTstack bd_addr_t is MSB first; the app stores addresses LSB first (Zephyr style).

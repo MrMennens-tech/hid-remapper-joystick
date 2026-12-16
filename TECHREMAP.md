@@ -74,21 +74,21 @@ controllers only speak classic Bluetooth; the nRF52840 build cannot see them.
 
 | Board | `PICO_BOARD` | ID | GPIO | Notes |
 |---|---|---|---|---|
-| Raspberry Pi Pico 2 W | `pico2_w` | 11 | `GP`n (printed pin = GPIO number) | Pairing button **GP15** (active low); UART debug on GP0/GP1; analog capable GP26–28; onboard LED is on the CYW43 (status only); optional WS2812 strip via PIO |
+| Raspberry Pi Pico 2 W | `pico2_w` | 11 | `GP`n | Pairing button **GP15** (active low); UART GP0/GP1; analog GP26–28; CYW43 status LED; optional WS2812 strip; flash drive `RP2350` |
+| Raspberry Pi Pico W | `pico_w` | 12 | `GP`n | Same radio/firmware path as Pico 2 W (RP2040). Flash drive `RPI-RP2`. Good for early classic-BT testing if you have no Pico 2 W yet |
 
-Build:
+Build (pick one board):
 
 ```bash
 cd firmware-pico2w && mkdir build && cd build
-cmake -DPICO_BOARD=pico2_w ..
-make techremap_pico2w
+cmake -DPICO_BOARD=pico_w ..    # or pico2_w
+make                            # produces techremap_picow.uf2 or techremap_pico2w.uf2
 ```
 
-Flash the UF2 (hold BOOTSEL while plugging in; drive `RP2350`). USB product
-name is **MT Bluetooth Hub** (manufacturer Mennens.Tech). Classic devices use
-`addr_type` `0x10` in `TR_BT_GET_DEVICE` so they are distinct from BLE types
-0/1. Analog usages use pin number N (`0xFFF8000N`), same convention as the
-nRF Bluetooth boards.
+USB product name is **MT Bluetooth Hub** (manufacturer Mennens.Tech). Classic
+devices use `addr_type` `0x10` in `TR_BT_GET_DEVICE` so they are distinct from
+BLE types 0/1. Analog usages use pin number N (`0xFFF8000N`), same convention
+as the nRF Bluetooth boards.
 
 **Hardware status:** pairing, reconnect, abxylute M4 / DualShock 4 / Switch
 Pro over classic BT, GPIO and strip behaviour are **not fully validated on

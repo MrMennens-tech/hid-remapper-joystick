@@ -14,6 +14,15 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    strategy:
+      matrix:
+        include:
+          - board: pico2_w
+            target: techremap_pico2w
+            artifact: techremap_bt_pico2w.uf2
+          - board: pico_w
+            target: techremap_picow
+            artifact: techremap_bt_picow.uf2
     steps:
       - uses: actions/checkout@v4
         with:
@@ -21,17 +30,18 @@ jobs:
       - name: Install compiler, libraries and tools
         run: |
           sudo apt update
-          sudo apt install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
-      - name: Build Pico 2 W Bluetooth firmware
+          sudo apt install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib g++
+      - name: Build Pico W Bluetooth firmware
         run: |
           mkdir build
           cd build
-          cmake -DPICO_BOARD=pico2_w ..
-          make -j$(nproc) techremap_pico2w
+          cmake -DPICO_BOARD=${{ matrix.board }} ..
+          make -j$(nproc) ${{ matrix.target }}
           cd ..
           mkdir artifacts
-          cp build/techremap_pico2w.uf2 artifacts/techremap_bt_pico2w.uf2
+          cp build/${{ matrix.target }}.uf2 artifacts/${{ matrix.artifact }}
         working-directory: ./firmware-pico2w
       - uses: actions/upload-artifact@v4
         with:
-          path: firmware-pico2w/artifacts/*
+          name: ${{ matrix.artifact }}
+          path: firmware-pico2w/artifacts/${{ matrix.artifact }}

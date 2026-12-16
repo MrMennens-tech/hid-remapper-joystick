@@ -27,6 +27,7 @@
 #define TECHREMAP_BOARD_MDK_DONGLE 9
 #define TECHREMAP_BOARD_PRO_MICRO_NRF52840 10
 #define TECHREMAP_BOARD_PICO2W 11
+#define TECHREMAP_BOARD_PICOW 12
 
 // Reply to TR_GET_INFO: what this board can do.
 struct __attribute__((packed)) tr_info_t {

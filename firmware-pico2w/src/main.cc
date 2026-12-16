@@ -1,4 +1,4 @@
-// TechRemap / HID Remapper — Raspberry Pi Pico 2 W classic Bluetooth HID host.
+// TechRemap / HID Remapper — Pico W / Pico 2 W classic Bluetooth HID host.
 //
 // Presents as USB device "MT Bluetooth Hub" to the PC; remaps reports from up
 // to four classic (BR/EDR) HID peripherals via BTstack + CYW43439.
@@ -35,9 +35,13 @@
 #include "tick.h"
 #include "ws2812_led.h"
 
-// RP2350 UF2s wipe the last sector (E10). Config sits one sector below that;
-// TechRemap ext below config; BTstack TLV banks below that (see CMakeLists).
+// Flash from the end: [optional RP2350-E10 spare][config][TechRemap ext][BTstack TLV].
+// BTstack bank offset is set in CMakeLists (PICO_FLASH_BANK_STORAGE_OFFSET).
+#if PICO_RP2350
 #define CONFIG_OFFSET_IN_FLASH (PICO_FLASH_SIZE_BYTES - PERSISTED_CONFIG_SIZE - 4096)
+#else
+#define CONFIG_OFFSET_IN_FLASH (PICO_FLASH_SIZE_BYTES - PERSISTED_CONFIG_SIZE)
+#endif
 #define FLASH_CONFIG_IN_MEMORY (((uint8_t*) XIP_BASE) + CONFIG_OFFSET_IN_FLASH)
 #define EXT_OFFSET_IN_FLASH (CONFIG_OFFSET_IN_FLASH - 4096)
 #define FLASH_EXT_IN_MEMORY (((uint8_t*) XIP_BASE) + EXT_OFFSET_IN_FLASH)

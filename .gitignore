@@ -2,3 +2,4 @@ config-tool/__pycache__
 firmware-bluetooth/build
 firmware/build
 firmware-pico2w/build
+firmware-pico2w/build-*
