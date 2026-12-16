@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=10';
-import * as M from './model.js?v=10';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=10';
-import { t, tKey, setLang, lang } from './i18n.js?v=10';
+import * as Dev from './device.js?v=11';
+import * as M from './model.js?v=11';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=11';
+import { t, tKey, setLang, lang } from './i18n.js?v=11';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840' };
@@ -124,7 +124,9 @@ function onInput(usage, value) {
         // inputs (page 0xfff8) raw 12-bit values from 0 to 4095
         const adc = (parseInt(usage, 16) >>> 16) === 0xfff8;
         const big = Math.abs(S.rest[usage]) > 1023 || Math.abs(value) > 1023;
-        const moved = Math.abs(value - S.rest[usage]) >= (adc ? 300 : big ? 8000 : 40);
+        // some sticks (switch interfaces, digital joysticks) only report -1, 0 and 1
+        const seen = S.values.get(usage), tiny = seen.min >= -1 && seen.max <= 1 && Math.abs(S.rest[usage]) <= 1;
+        const moved = Math.abs(value - S.rest[usage]) >= (adc ? 300 : big ? 8000 : tiny ? 1 : 40);
         fired = moved && !S.active.has(usage);
         moved ? S.active.set(usage, now) : S.active.delete(usage);
     } else {
