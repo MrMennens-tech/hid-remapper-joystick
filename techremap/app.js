@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=16';
-import * as M from './model.js?v=16';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=16';
-import { t, tKey, setLang, lang } from './i18n.js?v=16';
+import * as Dev from './device.js?v=17';
+import * as M from './model.js?v=17';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=17';
+import { t, tKey, setLang, lang } from './i18n.js?v=17';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840', 11: 'Raspberry Pi Pico 2 W (Bluetooth)', 12: 'Raspberry Pi Pico W (Bluetooth)' };
@@ -25,6 +25,7 @@ const S = {
     listen: null,        // { id, layer }: waiting for a press for this control
     listenSwitch: null,  // { type, from, to }: waiting for a press for a layer switch
     pending: null,       // input pressed first, waiting for a click on a control
+    pendingPort: 0,      // hub port of that input (0 = any / not a BT slot)
     last: null,          // { text, undo }: last change, for "Ongedaan maken"
     active: new Map(),   // inputs currently pressed -> time last seen
     rest: {},            // resting value of analog inputs
@@ -98,13 +99,13 @@ function undo() {
     S.cfg.mappings = JSON.parse(S.last.undo);
     S.last = null;
 }
-function doAssign(id, layer, source, add = false) {
+function doAssign(id, layer, source, add = false, hubPort = 0) {
     const control = device().controls[id];
     const reason = M.rejects(control, source, S.cfg);
     if (reason) { toast(t(REASONS[reason]), true); return false; }
-    const label = sourceName(source, stickLike(control));
+    const label = sourceName(source, stickLike(control)) + (hubPort ? ' · ' + hubPort : '');
     change(t(add ? '{source} bedient nu ook {control} op laag {n}.' : '{source} bedient nu {control} op laag {n}.', { source: label, control: tKey(control.name), n: layerNo(layer) }),
-        () => M.assign(S.cfg, control, layer, source, add));
+        () => M.assign(S.cfg, control, layer, source, add, hubPort));
     const also = M.alsoDrives(S.cfg, control, source, layer).filter(m => (parseInt(m.target_usage, 16) >>> 16) < 0xfff0);
     if (also.length) S.last.text += t(' Let op: op deze laag bedient {source} ook {others}.', { source: label, others: [...new Set(also.map(m => targetName(m.target_usage)))].join(t(' en ')) });
     S.selected = id;
@@ -112,19 +113,26 @@ function doAssign(id, layer, source, add = false) {
 }
 
 // ── hardware input (from the device's monitor, or simulated) ─────────────────
-function onInput(usage, value) {
+function inputKey(usage, hubPort) {
+    const port = hubPort && hubPort < 255 ? hubPort : 0;
+    return port ? (port + '|' + usage) : usage;
+}
+function onInput(usage, value, hubPort = 0) {
     const now = Date.now();
     let fired = false;
-    const seenBefore = S.values.get(usage);
-    S.values.set(usage, { v: value, t: now, min: Math.min(value, seenBefore ? seenBefore.min : value), max: Math.max(value, seenBefore ? seenBefore.max : value) });
+    const key = inputKey(usage, hubPort);
+    const port = hubPort && hubPort < 255 ? hubPort : 0;
+    const seenBefore = S.values.get(key);
+    S.values.set(key, { v: value, t: now, usage, hubPort: port, min: Math.min(value, seenBefore ? seenBefore.min : value), max: Math.max(value, seenBefore ? seenBefore.max : value) });
     if (S.tab === 'test') scheduleTest();
     if (M.isAnalog(usage)) {
-        if (!(usage in S.rest)) { S.rest[usage] = value; return; }
+        if (!(key in S.rest)) { S.rest[key] = value; return; }
         // 8-bit axes report 0-255, scaled HID axes thousands, and the board's own analog
         // inputs (page 0xfff8) raw 12-bit values from 0 to 4095
         const adc = (parseInt(usage, 16) >>> 16) === 0xfff8;
-        const big = Math.abs(S.rest[usage]) > 1023 || Math.abs(value) > 1023;
-        const moved = Math.abs(value - S.rest[usage]) >= (adc ? 300 : big ? 8000 : 40);
+        const rest = S.rest[key];
+        const big = Math.abs(rest) > 1023 || Math.abs(value) > 1023;
+        const moved = Math.abs(value - rest) >= (adc ? 300 : big ? 8000 : 40);
         fired = moved && !S.active.has(usage);
         moved ? S.active.set(usage, now) : S.active.delete(usage);
     } else {
@@ -132,10 +140,10 @@ function onInput(usage, value) {
         fired = value !== 0 && (seen === undefined || now - seen > 700);
         value !== 0 ? S.active.set(usage, now) : S.active.delete(usage);
     }
-    if (fired) captured(usage);
+    if (fired) captured(usage, hubPort && hubPort < 255 ? hubPort : 0);
     schedulePressed();
 }
-function captured(usage) {
+function captured(usage, hubPort = 0) {
     if (S.listenSwitch) {
         const { type, from, to } = S.listenSwitch;
         S.listenSwitch = null;
@@ -143,9 +151,10 @@ function captured(usage) {
         change(t(msg, { source: sourceName(usage), to: layerNo(to), from: layerNo(from) }), () => M.addSwitch(S.cfg, type, from, to, usage));
     } else if (S.listen) {
         const { id, layer, add } = S.listen;
-        if (doAssign(id, layer, usage, add)) S.listen = null;
+        if (doAssign(id, layer, usage, add, hubPort)) S.listen = null;
     } else if (S.tab === 'remap') {
         S.pending = usage;
+        S.pendingPort = hubPort;
         S.last = null;
     } else return;
     render();
@@ -575,7 +584,7 @@ function syncMonitor() {
     const want = S.connected && MONITOR_TABS.includes(S.tab) && document.visibilityState === 'visible';
     if (want === !!S.monitorOn) return;
     S.monitorOn = want;
-    (want ? Dev.enableMonitor(r => onInput(r.usage, r.value)) : Dev.disableMonitor()).catch(() => {});
+    (want ? Dev.enableMonitor(r => onInput(r.usage, r.value, r.hubPort)) : Dev.disableMonitor()).catch(() => {});
 }
 
 // ── Testen tab ───────────────────────────────────────────────────────────────
@@ -594,20 +603,29 @@ function renderTest() {
     const now = Date.now(), ctl = device().controls;
     // newest input on top, but each keeps its place once seen: sticks report all the
     // time, so ordering by "last changed" made the rows jump around
-    const rows = [...S.values.entries()].reverse().map(([u, x]) => {
+    const rows = [...S.values.entries()].reverse().map(([, x]) => {
+        const u = x.usage || '';
+        const port = x.hubPort || 0;
         const analog = M.isAnalog(u), range = x.max - x.min;
         const on = !analog && x.v !== 0;
         // most sticks report 0-255; for anything else, use the range seen so far
         const byte = x.min >= 0 && x.max <= 255;
         const pct = analog ? (byte ? Math.round(x.v / 255 * 100) : range > 0 ? Math.round((x.v - x.min) / range * 100) : 50) : (x.v ? 100 : 0);
         const targets = [];
+        const portsFor = (source) => (S.cfg.mappings || []).filter(m => m.source_usage === source).map(m => m.source_port || 0);
         for (const id in ctl) M.chips(S.cfg, ctl[id]).forEach(c => {
-            if (c.source === u || (M.stickPair(c.source) || []).includes(u)) targets.push({ l: c.layer, name: tKey(ctl[id].name) });
+            if (c.source !== u && !(M.stickPair(c.source) || []).includes(u)) return;
+            if (port) {
+                const ports = portsFor(c.source);
+                if (ports.length && ports.every(p => p && p !== port)) return;
+            }
+            targets.push({ l: c.layer, name: tKey(ctl[id].name) });
         });
         const meter = analog
             ? `<span class="mwrap"><span class="meter"><i style="left:${pct}%"></i></span><span class="num">${x.v}</span></span>`
             : `<span class="state${on ? ' on' : ''}">${esc(t(on ? 'ingedrukt' : 'los'))}</span>`;
-        return `<div class="test-row${on ? ' on' : ''}${now - x.t > 5000 ? ' stale' : ''}"><span class="tname">${esc(sourceName(u))}</span>${meter}` +
+        const label = sourceName(u) + (port ? ' · ' + port : '');
+        return `<div class="test-row${on ? ' on' : ''}${now - x.t > 5000 ? ' stale' : ''}"><span class="tname">${esc(label)}</span>${meter}` +
             `<span class="arrow">→</span><span class="chips">${targets.length ? targets.map(x => chip(x.l, x.name)).join('') : `<span class="muted">${esc(t('Niet toegewezen'))}</span>`}</span></div>`;
     });
     list.innerHTML = rows.join('');
@@ -759,9 +777,9 @@ function onClick(e) {
         S.listen = null;
         if (S.pending) {
             // pressing first and clicking a control that already has an input adds to it, so nothing is lost
-            const src = S.pending, layer = Math.max(S.shown, 0);
-            S.pending = null;
-            doAssign(id, layer, src, M.layerState(S.cfg, device().controls[id], layer).state === 'set');
+            const src = S.pending, layer = Math.max(S.shown, 0), port = S.pendingPort || 0;
+            S.pending = null; S.pendingPort = 0;
+            doAssign(id, layer, src, M.layerState(S.cfg, device().controls[id], layer).state === 'set', port);
         }
         else S.selected = id;
     }

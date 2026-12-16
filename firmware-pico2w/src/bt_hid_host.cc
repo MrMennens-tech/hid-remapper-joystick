@@ -44,7 +44,7 @@
 #define BLE_CONN_SCAN_INTERVAL 96   // 60 ms
 #define BLE_CONN_SCAN_WINDOW 48     // 30 ms
 #define BLE_CONN_INTERVAL_MIN 6     // 7.5 ms
-#define BLE_CONN_INTERVAL_MAX 6     // 7.5 ms
+#define BLE_CONN_INTERVAL_MAX 12    // 15 ms — a hard 7.5 ms fights some peripherals and floods CYW43439
 #define BLE_CONN_LATENCY 0
 #define BLE_CONN_SUPERVISION 400    // 4 s
 #define BLE_CONN_CE_MIN 0
@@ -143,7 +143,7 @@ static bool report_q_push(const report_item_t* item) {
     // Keep only the latest report per slot. BLE gamepads flood notifications and
     // would otherwise starve classic HID + WebHID on the CYW43439.
     for (uint8_t i = report_q_tail; i != report_q_head; i = (uint8_t) ((i + 1) % REPORT_QUEUE_SIZE)) {
-        if (report_q[i].slot == item->slot) {
+        if ((report_q[i].slot == item->slot) && (report_q[i].report_id == item->report_id)) {
             report_q[i] = *item;
             critical_section_exit(&queue_crit);
             return true;
@@ -592,10 +592,6 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 uint16_t latency = hci_subevent_le_connection_update_complete_get_conn_latency(packet);
                 printf("BT: LE conn update status=0x%02x interval=%u (%u.%02ums) latency=%u\n", up_st, interval,
                        (unsigned) ((interval * 125u) / 100u), (unsigned) ((interval * 125u) % 100u), latency);
-                // If the peripheral negotiated something slower than ~15 ms, push again.
-                if ((up_st == ERROR_CODE_SUCCESS) && (interval > 12)) {
-                    ble_apply_low_latency(hci_subevent_le_connection_update_complete_get_connection_handle(packet));
-                }
             }
             break;
 
@@ -1101,7 +1097,8 @@ void bt_hid_host_poll(bool* got_report) {
         if (desc.slot < MAX_HID_SLOTS) {
             hid_slots[desc.slot].ready = true;
         }
-        printf("BT: descriptor parsed slot=%d vid=%04x pid=%04x len=%u\n", desc.slot, desc.vid, desc.pid, desc.len);
+        printf("BT: descriptor parsed slot=%d vid=%04x pid=%04x len=%u report_ids=%d hub=%u\n", desc.slot, desc.vid,
+               desc.pid, desc.len, has_report_id_theirs[interface] ? 1 : 0, (unsigned) (desc.slot + 1));
     }
 
     conn_event_t ev;

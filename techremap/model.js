@@ -91,9 +91,9 @@ export function normalize(cfg) {
     cfg.expressions = cfg.expressions || [];
     return cfg;
 }
-const newMapping = (source, target, scaling, layers) => ({
+const newMapping = (source, target, scaling, layers, sourcePort = 0) => ({
     source_usage: source, target_usage: target, scaling, layers: layers.slice().sort(),
-    sticky: false, tap: false, hold: false, source_port: 0, target_port: 0,
+    sticky: false, tap: false, hold: false, source_port: sourcePort & 15, target_port: 0,
 });
 const isSwitch = m => [LAYER_HOLD_PAGE >>> 16, LAYER_GOTO_PAGE >>> 16].includes(page(m.target_usage));
 const isBase = m => m.layers.includes(0);
@@ -243,7 +243,7 @@ export function alsoDrives(cfg, control, source, layer) {
 // ── writing ──────────────────────────────────────────────────────────────────
 // With `add`, the input joins the ones already driving the control on that layer
 // (two people, or two switches, for the same button) instead of replacing them.
-export function assign(cfg, control, layer, source, add = false) {
+export function assign(cfg, control, layer, source, add = false, sourcePort = 0) {
     const srcs = sourcesFor(cfg, control, source);
     srcs.forEach((src, i) => {
         if (i >= entries(control).length || src === null) return;
@@ -257,14 +257,14 @@ export function assign(cfg, control, layer, source, add = false) {
                 const takenHere = own(cfg, control, i).some(m => m.layers.includes(l) && !isBase(m));
                 if (!takenHere && !hasOwnJob(cfg, src, l)) layers.push(l);
             }
-            cfg.mappings.push(newMapping(src, target, scalingFor(control, i, src), layers));
+            cfg.mappings.push(newMapping(src, target, scalingFor(control, i, src), layers, sourcePort));
         } else {
             const replaced = add ? [] : mine.filter(m => m.layers.includes(layer) && !isBase(m)).map(m => m.source_usage);
             if (!add) mine.filter(m => m.layers.includes(layer)).forEach(m => strip(cfg, m, layer));
             // on this layer the input now does this instead of its base jobs
             cfg.mappings.filter(m => sameInput(cfg, m.source_usage, src) && isBase(m) && m.layers.includes(layer) && !isSwitch(m))
                 .forEach(m => strip(cfg, m, layer));
-            cfg.mappings.push(newMapping(src, target, scalingFor(control, i, src), [layer]));
+            cfg.mappings.push(newMapping(src, target, scalingFor(control, i, src), [layer], sourcePort));
             replaced.forEach(s => restoreBase(cfg, s, layer));
         }
     });

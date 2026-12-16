@@ -112,7 +112,10 @@ uint32_t processing_time;
 
 bool expression_valid[NEXPRESSIONS] = { false };
 
-std::unordered_map<uint32_t, int32_t> monitor_input_state;
+// Key is hub_port<<32 | usage. Two controllers that share a usage (both sticks
+// are 0x00010030) must not overwrite each other's last value, or every report
+// from one looks like movement on the other.
+std::unordered_map<uint64_t, int32_t> monitor_input_state;
 uint8_t monitor_usages_queued = 0;
 monitor_report_t monitor_report[2] = { { .report_id = REPORT_ID_MONITOR }, { .report_id = REPORT_ID_MONITOR } };
 uint8_t monitor_report_idx = 0;
@@ -978,9 +981,10 @@ int32_t eval_expr(uint8_t expr, uint64_t now, bool auto_repeat) {
                 // The value will show up *1000, but that's okay, we don't
                 // want to lose the fractional part.
                 if (monitor_enabled) {
-                    if (stack[ptr - 1] != monitor_input_state[stack[ptr]]) {
+                    uint64_t mon_key = (uint64_t) (uint32_t) stack[ptr];
+                    if (stack[ptr - 1] != monitor_input_state[mon_key]) {
                         monitor_usage(stack[ptr], stack[ptr - 1], 0);
-                        monitor_input_state[stack[ptr]] = stack[ptr - 1];
+                        monitor_input_state[mon_key] = stack[ptr - 1];
                     }
                 }
                 ptr -= 2;
@@ -1625,10 +1629,11 @@ inline void monitor_read_input(const uint8_t* report, int len, uint32_t source_u
                 monitor_input_state[source_usage] &= ~(1 << interface_idx);
             }
         } else {
-            if (value != monitor_input_state[source_usage]) {
+            uint64_t mon_key = ((uint64_t) hub_port << 32) | source_usage;
+            if (value != monitor_input_state[mon_key]) {
                 monitor_usage(source_usage, value, hub_port);
             }
-            monitor_input_state[source_usage] = value;
+            monitor_input_state[mon_key] = value;
         }
     }
 }
