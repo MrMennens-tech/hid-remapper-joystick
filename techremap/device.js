@@ -117,8 +117,22 @@ let monitorEnabled       = false;
 let monitorCallback      = null;
 let extra_usages         = { source: [], target: [] };
 
+const BUSY_MSG = 'Het bordje is even bezig. Probeer het zo opnieuw.';
+
 export function isConnected() { return device !== null && device.opened; }
 export function getExtraUsages() { return extra_usages; }
+
+// Feature reports are serialized with `busy`. The BT device list polls every
+// few seconds; without waiting, a click during that poll throws immediately.
+async function waitForIdle(timeoutMs = 4000) {
+    const t0 = Date.now();
+    while (busy) {
+        if (Date.now() - t0 >= timeoutMs) {
+            throw new Error(BUSY_MSG);
+        }
+        await new Promise(r => setTimeout(r, 40));
+    }
+}
 
 // ─── CRC helpers ──────────────────────────────────────────────────────────────
 function addCRC(dataview) {
@@ -205,7 +219,7 @@ async function checkDeviceVersion() {
 
 // ─── Connect / Disconnect ─────────────────────────────────────────────────────
 export async function connectDevice() {
-    if (busy) throw new Error('Device is busy.');
+    await waitForIdle();
     busy = true;
     try {
         const devices = await navigator.hid.requestDevice({
@@ -269,7 +283,7 @@ export async function disableMonitor() {
 // ─── Load Config From Device ──────────────────────────────────────────────────
 export async function loadConfig() {
     if (!device) throw new Error('No device connected.');
-    if (busy) throw new Error('Device is busy.');
+    await waitForIdle();
     busy = true;
     try {
         await sendFeatureCommand(GET_CONFIG);
@@ -387,7 +401,7 @@ export async function loadConfig() {
 // ─── Save Config To Device ────────────────────────────────────────────────────
 export async function saveConfig(cfg, ext = null) {
     if (!device) throw new Error('No device connected.');
-    if (busy) throw new Error('Device is busy.');
+    await waitForIdle();
     busy = true;
     try {
         await sendFeatureCommand(SUSPEND);
@@ -484,15 +498,25 @@ export async function saveConfig(cfg, ext = null) {
 // The board disconnects right away, so no answer is read.
 export async function rebootToBootloader() {
     if (!device) throw new Error('No device connected.');
-    if (busy) throw new Error('Device is busy.');
-    await sendFeatureCommand(RESET_INTO_BOOTSEL);
+    await waitForIdle();
+    busy = true;
+    try {
+        await sendFeatureCommand(RESET_INTO_BOOTSEL);
+    } finally {
+        busy = false;
+    }
 }
 
 // Boards with two chips: the first one writes the firmware it carries to the second.
 export async function flashBSide() {
     if (!device) throw new Error('No device connected.');
-    if (busy) throw new Error('Device is busy.');
-    await sendFeatureCommand(FLASH_B_SIDE);
+    await waitForIdle();
+    busy = true;
+    try {
+        await sendFeatureCommand(FLASH_B_SIDE);
+    } finally {
+        busy = false;
+    }
 }
 
 // ─── TechRemap extensions ─────────────────────────────────────────────────────
@@ -631,27 +655,51 @@ export async function loadBtDevices() {
 }
 
 export async function forgetBtDevice(d) {
-    if (!device || busy) throw new Error('Device is busy.');
-    await sendFeatureCommand(TR_BT_FORGET, [[UINT8, d.addrType], ...d.addr.map(b => [UINT8, b])]);
+    if (!device) throw new Error(BUSY_MSG);
+    await waitForIdle();
+    busy = true;
+    try {
+        await sendFeatureCommand(TR_BT_FORGET, [[UINT8, d.addrType], ...d.addr.map(b => [UINT8, b])]);
+    } finally {
+        busy = false;
+    }
 }
 
 // A name of your own for a paired device; '' gives it its own name back.
 export async function setBtName(d, name) {
-    if (!device || busy) throw new Error('Device is busy.');
-    await sendFeatureCommand(TR_BT_SET_NAME, [[UINT8, d.addrType], ...d.addr.map(b => [UINT8, b]),
-        ...pinNameBytes(name, TR_BT_NAME_LEN).map(b => [UINT8, b])]);
+    if (!device) throw new Error(BUSY_MSG);
+    await waitForIdle();
+    busy = true;
+    try {
+        await sendFeatureCommand(TR_BT_SET_NAME, [[UINT8, d.addrType], ...d.addr.map(b => [UINT8, b]),
+            ...pinNameBytes(name, TR_BT_NAME_LEN).map(b => [UINT8, b])]);
+    } finally {
+        busy = false;
+    }
 }
 
 // Also what a short press on the board's button does.
 export async function pairNewBtDevice() {
-    if (!device || busy) throw new Error('Device is busy.');
-    await sendFeatureCommand(PAIR_NEW_DEVICE);
+    if (!device) throw new Error(BUSY_MSG);
+    await waitForIdle();
+    busy = true;
+    try {
+        await sendFeatureCommand(PAIR_NEW_DEVICE);
+    } finally {
+        busy = false;
+    }
 }
 
 // Also what holding the board's button for three seconds does.
 export async function forgetAllBtDevices() {
-    if (!device || busy) throw new Error('Device is busy.');
-    await sendFeatureCommand(CLEAR_BONDS);
+    if (!device) throw new Error(BUSY_MSG);
+    await waitForIdle();
+    busy = true;
+    try {
+        await sendFeatureCommand(CLEAR_BONDS);
+    } finally {
+        busy = false;
+    }
 }
 
 // ─── Get Device Usages ────────────────────────────────────────────────────────
