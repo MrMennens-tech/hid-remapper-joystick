@@ -41,11 +41,11 @@ const EN = {
     'Seeed XIAO nRF52840 (Bluetooth)': 'Seeed XIAO nRF52840 (Bluetooth)',
     'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.': 'Receives Bluetooth devices. Click the reset button twice quickly; a drive appears (XIAO-SENSE). Drag the file onto it.',
     'Raspberry Pi Pico 2 W (Bluetooth)': 'Raspberry Pi Pico 2 W (Bluetooth)',
-    'Ontvangt classic Bluetooth-controllers (en kan later ook BLE). Houd BOOTSEL ingedrukt terwijl je steekt; er verschijnt een schijf RP2350. Sleep het bestand erop.':
-        'Receives classic Bluetooth controllers (BLE may come later). Hold BOOTSEL while plugging in; an RP2350 drive appears. Drag the file onto it.',
+    'Ontvangt classic én BLE controllers (dual-mode). Houd BOOTSEL ingedrukt terwijl je steekt; er verschijnt een schijf RP2350. Sleep het bestand erop.':
+        'Receives classic and BLE controllers (dual-mode). Hold BOOTSEL while plugging in; an RP2350 drive appears. Drag the file onto it.',
     'Raspberry Pi Pico W (Bluetooth)': 'Raspberry Pi Pico W (Bluetooth)',
-    'Zelfde classic-Bluetooth-firmware als de Pico 2 W, voor de originele Pico W (RP2040). Houd BOOTSEL ingedrukt; schijf RPI-RP2. Experimenteel — handig om te testen als je nog geen Pico 2 W hebt.':
-        'Same classic Bluetooth firmware as the Pico 2 W, for the original Pico W (RP2040). Hold BOOTSEL; drive RPI-RP2. Experimental — useful for testing if you do not have a Pico 2 W yet.',
+    'Zelfde dual-mode Bluetooth-firmware als de Pico 2 W (classic + BLE), voor de originele Pico W (RP2040). Houd BOOTSEL ingedrukt; schijf RPI-RP2.':
+        'Same dual-mode Bluetooth firmware as the Pico 2 W (classic + BLE), for the original Pico W (RP2040). Hold BOOTSEL; drive RPI-RP2.',
     'classic': 'classic',
     'BLE': 'BLE',
     // firmware download

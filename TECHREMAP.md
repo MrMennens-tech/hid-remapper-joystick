@@ -66,16 +66,17 @@ Boards:
 | Seeed XIAO nRF52840 | `seeed_xiao_nrf52840` | 8 | D1-D5, D8-D10 | D0 = pairing button, D6/D7 = serial console; I2C and SPI are disabled so D4/D5/D8-D10 are free |
 | makerdiary nRF52840 MDK USB Dongle | `techremap_mdk_dongle` | 9 | P0.2-P0.10, P0.19-P0.21 | UF2 bootloader 0.7.1 without SoftDevice: app at 0x1000; the button is RESET, so pair from the app; no serial console |
 
-## Bluetooth Classic version (Pico 2 W)
+## Bluetooth dual-mode version (Pico W / Pico 2 W)
 
-`firmware-pico2w/` is the classic Bluetooth (BR/EDR) HID host for the
-**Raspberry Pi Pico 2 W** (RP2350 + CYW43439 via BTstack). Many game
-controllers only speak classic Bluetooth; the nRF52840 build cannot see them.
+`firmware-pico2w/` is a **classic (BR/EDR) + BLE HOGP** HID host for the
+**Raspberry Pi Pico 2 W** and **Pico W** (CYW43439 via BTstack). One dongle
+can pair both kinds of controllers. Upstream HID Remapper ships Classic-only
+on Pico; TechRemap adds BLE on the same radio.
 
 | Board | `PICO_BOARD` | ID | GPIO | Notes |
 |---|---|---|---|---|
 | Raspberry Pi Pico 2 W | `pico2_w` | 11 | `GP`n | Pairing button **GP15** (active low); UART GP0/GP1; analog GP26–28; CYW43 status LED; optional WS2812 strip; flash drive `RP2350` |
-| Raspberry Pi Pico W | `pico_w` | 12 | `GP`n | Same radio/firmware path as Pico 2 W (RP2040). Flash drive `RPI-RP2`. Good for early classic-BT testing if you have no Pico 2 W yet |
+| Raspberry Pi Pico W | `pico_w` | 12 | `GP`n | Same dual-mode firmware path (RP2040). Flash drive `RPI-RP2` |
 
 Build (pick one board):
 
@@ -86,13 +87,16 @@ make                            # produces techremap_picow.uf2 or techremap_pico
 ```
 
 USB product name is **MT Bluetooth Hub** (manufacturer Mennens.Tech). Classic
-devices use `addr_type` `0x10` in `TR_BT_GET_DEVICE` so they are distinct from
-BLE types 0/1. Analog usages use pin number N (`0xFFF8000N`), same convention
-as the nRF Bluetooth boards.
+devices use `addr_type` `0x10` in `TR_BT_GET_DEVICE`; BLE uses `0`/`1`
+(public/random). Analog usages use pin number N (`0xFFF8000N`), same
+convention as the nRF Bluetooth boards.
 
-**Hardware status:** pairing, reconnect, abxylute M4 / DualShock 4 / Switch
-Pro over classic BT, GPIO and strip behaviour are **not fully validated on
-hardware** in this tree yet — treat early UF2s as experimental.
+**Pairing:** app button / GP15 starts classic inquiry **and** BLE scan (~60 s).
+Bonded classic devices reconnect as the host (dongle stays connectable); bonded
+BLE devices are reconnected via passive LE scan.
+
+**Hardware status:** classic name + bond-after-reboot validated on Pico W.
+BLE HOGP pairing/reconnect still needs on-device validation.
 
 BTstack licence: see [docs/BTSTACK-LICENSE.md](docs/BTSTACK-LICENSE.md).
 

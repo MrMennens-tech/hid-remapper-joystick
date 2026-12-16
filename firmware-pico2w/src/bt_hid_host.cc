@@ -1,8 +1,7 @@
-// Classic Bluetooth HID host (BTstack). Separate from main.cc / TinyUSB so the
-// two HID report-type enums never collide.
-//
-// Not yet validated on hardware: inquiry pairing, bonded reconnect, multi-slot.
+// Dual-mode Bluetooth HID host (BTstack): classic BR/EDR + BLE HOGP.
+// Separate from main.cc / TinyUSB so the two HID report-type enums never collide.
 
+#include <cinttypes>
 #include <cstring>
 #include <cstdio>
 
@@ -10,9 +9,16 @@
 #include <pico/cyw43_arch.h>
 #include <pico/time.h>
 
-// Include BTstack before our headers so bd_addr_t comes from bluetooth.h once.
 #include "btstack.h"
+#include "ad_parser.h"
+#include "ble/gatt_client.h"
+#include "ble/sm.h"
+#include "ble/att_server.h"
+#include "ble/le_device_db.h"
+#include "ble/gatt-service/hids_client.h"
 #include "classic/hid_host.h"
+
+#include "hog_host.h"
 
 #include "bt_hid_host.h"
 #include "descriptor_parser.h"
@@ -21,20 +27,34 @@
 
 #define MAX_HID_SLOTS BT_HID_MAX_SLOTS
 #define HID_DESCRIPTOR_STORAGE_SIZE 2048
+#define BLE_HID_DESCRIPTOR_STORAGE_SIZE 2048
 #define REPORT_QUEUE_SIZE 32
 #define DESC_QUEUE_SIZE 4
 #define EVENT_QUEUE_SIZE 8
 
 #define INQUIRY_DURATION_UNITS 47  // ~60 s (units of 1.28 s)
 #define COD_MAJOR_PERIPHERAL 0x05
+#define PAIRING_TIMEOUT_US (60ULL * 1000000ULL)
 
 static uint8_t hid_descriptor_storage[HID_DESCRIPTOR_STORAGE_SIZE];
+static uint8_t ble_hid_descriptor_storage[BLE_HID_DESCRIPTOR_STORAGE_SIZE];
 static btstack_packet_callback_registration_t hci_event_callback_registration;
+static btstack_packet_callback_registration_t sm_event_callback_registration;
+
+enum SlotKind : uint8_t {
+    SLOT_NONE = 0,
+    SLOT_CLASSIC = 1,
+    SLOT_BLE = 2,
+};
 
 struct hid_slot_t {
     bool used;
     bool ready;
-    uint16_t hid_cid;
+    SlotKind kind;
+    uint8_t addr_type;  // BD_ADDR_TYPE_* or TECHREMAP classic marker only in app layer
+    uint16_t hid_cid;   // classic
+    uint16_t hids_cid;  // BLE HOGP client
+    hci_con_handle_t con_handle;
     bd_addr_t addr;
     uint16_t vid;
     uint16_t pid;
@@ -44,8 +64,14 @@ static hid_slot_t hid_slots[MAX_HID_SLOTS];
 
 static volatile bool pairing_active = false;
 static volatile bool inquiry_active = false;
+static volatile bool le_scan_active = false;
 static volatile bool bt_working = false;
 static uint16_t pending_connect_cid = 0;
+static bool ble_connect_pending = false;
+static bd_addr_t ble_pending_addr;
+static bd_addr_type_t ble_pending_addr_type = BD_ADDR_TYPE_LE_PUBLIC;
+static hci_con_handle_t ble_pending_handle = HCI_CON_HANDLE_INVALID;
+static uint64_t pairing_until = 0;
 
 struct inquiry_id_t {
     bool used;
@@ -57,6 +83,7 @@ static inquiry_id_t inquiry_ids[8];
 
 static uint64_t pairing_led_toggle_at = 0;
 static bool pairing_led_state = false;
+static uint64_t ble_rescan_at = 0;
 
 struct report_item_t {
     uint8_t slot;
@@ -171,14 +198,42 @@ static bool event_q_pop(conn_event_t* item) {
 
 static int slot_find_cid(uint16_t hid_cid) {
     for (int i = 0; i < MAX_HID_SLOTS; i++) {
-        if (hid_slots[i].used && (hid_slots[i].hid_cid == hid_cid)) {
+        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_CLASSIC) && (hid_slots[i].hid_cid == hid_cid)) {
             return i;
         }
     }
     return -1;
 }
 
-static int slot_find_addr(const bd_addr_t addr) {
+static int slot_find_hids_cid(uint16_t hids_cid) {
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_BLE) && (hid_slots[i].hids_cid == hids_cid)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int slot_find_con_handle(hci_con_handle_t handle) {
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_BLE) && (hid_slots[i].con_handle == handle)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int slot_find_addr(const bd_addr_t addr, uint8_t addr_type) {
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (hid_slots[i].used && (hid_slots[i].addr_type == addr_type) &&
+            (memcmp(hid_slots[i].addr, addr, 6) == 0)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int slot_find_addr_any(const bd_addr_t addr) {
     for (int i = 0; i < MAX_HID_SLOTS; i++) {
         if (hid_slots[i].used && (memcmp(hid_slots[i].addr, addr, 6) == 0)) {
             return i;
@@ -187,10 +242,10 @@ static int slot_find_addr(const bd_addr_t addr) {
     return -1;
 }
 
-static int slot_alloc(const bd_addr_t addr, uint16_t hid_cid) {
-    int existing = slot_find_addr(addr);
+static int slot_alloc(SlotKind kind, const bd_addr_t addr, uint8_t addr_type) {
+    int existing = slot_find_addr(addr, addr_type);
     if (existing >= 0) {
-        hid_slots[existing].hid_cid = hid_cid;
+        hid_slots[existing].kind = kind;
         hid_slots[existing].ready = false;
         return existing;
     }
@@ -198,10 +253,12 @@ static int slot_alloc(const bd_addr_t addr, uint16_t hid_cid) {
         if (!hid_slots[i].used) {
             memset(&hid_slots[i], 0, sizeof(hid_slots[i]));
             hid_slots[i].used = true;
-            hid_slots[i].hid_cid = hid_cid;
+            hid_slots[i].kind = kind;
+            hid_slots[i].addr_type = addr_type;
             memcpy(hid_slots[i].addr, addr, 6);
             hid_slots[i].vid = 1;
             hid_slots[i].pid = 1;
+            hid_slots[i].con_handle = HCI_CON_HANDLE_INVALID;
             return i;
         }
     }
@@ -246,14 +303,102 @@ static void inquiry_id_lookup(const bd_addr_t addr, uint16_t* vid, uint16_t* pid
     }
 }
 
+static uint8_t app_addr_type_for_slot(const hid_slot_t* s) {
+    if (s->kind == SLOT_CLASSIC) {
+        return TECHREMAP_BT_ADDR_TYPE_BREDR;
+    }
+    return s->addr_type;  // 0 public / 1 random — matches Zephyr BLE
+}
+
+static bool adv_contains_hid(const uint8_t* packet) {
+    const uint8_t* ad = gap_event_advertising_report_get_data(packet);
+    uint8_t ad_len = gap_event_advertising_report_get_data_length(packet);
+    return ad_data_contains_uuid16(ad_len, ad, ORG_BLUETOOTH_SERVICE_HUMAN_INTERFACE_DEVICE);
+}
+
+static void adv_maybe_name(const uint8_t* packet, const bd_addr_t addr, uint8_t addr_type) {
+    const uint8_t* ad = gap_event_advertising_report_get_data(packet);
+    uint16_t ad_len = gap_event_advertising_report_get_data_length(packet);
+    ad_context_t context;
+    for (ad_iterator_init(&context, ad_len, (uint8_t*) ad); ad_iterator_has_more(&context); ad_iterator_next(&context)) {
+        uint8_t type = ad_iterator_get_data_type(&context);
+        uint8_t size = ad_iterator_get_data_len(&context);
+        const uint8_t* data = ad_iterator_get_data(&context);
+        if ((type == BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME) ||
+            (type == BLUETOOTH_DATA_TYPE_SHORTENED_LOCAL_NAME)) {
+            techremap_bt_device_named(addr, addr_type, (const char*) data, size);
+            break;
+        }
+    }
+}
+
+static bool le_addr_is_bonded(bd_addr_type_t addr_type, const bd_addr_t addr) {
+    int count = le_device_db_count();
+    for (int i = 0; i < count; i++) {
+        int at = 0;
+        bd_addr_t a;
+        sm_key_t irk;
+        le_device_db_info(i, &at, a, irk);
+        if ((at == (int) addr_type) && (memcmp(a, addr, 6) == 0)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void le_scan_stop() {
+    if (le_scan_active) {
+        gap_stop_scan();
+        le_scan_active = false;
+    }
+}
+
+static void le_scan_start(bool active) {
+    le_scan_stop();
+    gap_set_scan_parameters(active ? 1 : 0, 48, 48);
+    gap_start_scan();
+    le_scan_active = true;
+}
+
 static void pairing_stop() {
     if (inquiry_active) {
         gap_inquiry_stop();
         inquiry_active = false;
     }
+    le_scan_stop();
     pairing_active = false;
+    pairing_until = 0;
     gap_discoverable_control(0);
     cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0);
+    // Resume passive LE scan for bonded reconnects.
+    ble_rescan_at = time_us_64() + 500000;
+}
+
+static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size);
+
+static void ble_connect_to(const bd_addr_t addr, bd_addr_type_t addr_type) {
+    if (ble_connect_pending) {
+        return;
+    }
+    if (slot_find_addr(addr, (uint8_t) addr_type) >= 0) {
+        return;
+    }
+    int free_slots = 0;
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (!hid_slots[i].used) {
+            free_slots++;
+        }
+    }
+    if (free_slots == 0) {
+        return;
+    }
+    memcpy(ble_pending_addr, addr, 6);
+    ble_pending_addr_type = addr_type;
+    ble_connect_pending = true;
+    ble_pending_handle = HCI_CON_HANDLE_INVALID;
+    le_scan_stop();
+    printf("BT: BLE connect %s type=%u\n", bd_addr_to_str(addr), addr_type);
+    gap_connect(addr, addr_type);
 }
 
 static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size) {
@@ -280,11 +425,20 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     link_key_type_t t;
                     while (gap_link_key_iterator_get_next(&it, a, k, &t)) {
                         nkeys++;
-                        printf("BT: stored bond %s\n", bd_addr_to_str(a));
+                        printf("BT: classic bond %s\n", bd_addr_to_str(a));
                     }
                     gap_link_key_iterator_done(&it);
                 }
-                printf("BT: HCI working, %u link key(s) in flash\n", nkeys);
+                int nle = le_device_db_count();
+                for (int i = 0; i < nle; i++) {
+                    int at = 0;
+                    bd_addr_t a;
+                    sm_key_t irk;
+                    le_device_db_info(i, &at, a, irk);
+                    printf("BT: BLE bond %s type=%d\n", bd_addr_to_str(a), at);
+                }
+                printf("BT: HCI working, %u classic + %d BLE bond(s)\n", nkeys, nle);
+                ble_rescan_at = time_us_64() + 1000000;
             }
             break;
 
@@ -309,7 +463,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 while ((nlen < 248) && (remote_name[nlen] != 0)) {
                     nlen++;
                 }
-                techremap_bt_device_named(event_addr, remote_name, nlen);
+                techremap_bt_device_named(event_addr, TECHREMAP_BT_ADDR_TYPE_BREDR, remote_name, nlen);
                 printf("BT: remote name '%.*s' for %s\n", (int) nlen, remote_name, bd_addr_to_str(event_addr));
             }
             break;
@@ -325,7 +479,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             }
             gap_event_inquiry_result_get_bd_addr(packet, event_addr);
             if (gap_event_inquiry_result_get_name_available(packet)) {
-                techremap_bt_device_named(event_addr, (const char*) gap_event_inquiry_result_get_name(packet),
+                techremap_bt_device_named(event_addr, TECHREMAP_BT_ADDR_TYPE_BREDR,
+                    (const char*) gap_event_inquiry_result_get_name(packet),
                     gap_event_inquiry_result_get_name_len(packet));
             }
             if (gap_event_inquiry_result_get_device_id_available(packet)) {
@@ -334,13 +489,15 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             }
             gap_inquiry_stop();
             inquiry_active = false;
+            le_scan_stop();
             uint16_t hid_cid = 0;
             status = hid_host_connect(event_addr, HID_PROTOCOL_MODE_REPORT, &hid_cid);
-            printf("BT: hid_host_connect %s status=0x%02x\n", bd_addr_to_str(event_addr), status);
+            printf("BT: classic hid_host_connect %s status=0x%02x\n", bd_addr_to_str(event_addr), status);
             if (status == ERROR_CODE_SUCCESS) {
                 pending_connect_cid = hid_cid;
-                int slot = slot_alloc(event_addr, hid_cid);
+                int slot = slot_alloc(SLOT_CLASSIC, event_addr, TECHREMAP_BT_ADDR_TYPE_BREDR);
                 if (slot >= 0) {
+                    hid_slots[slot].hid_cid = hid_cid;
                     inquiry_id_lookup(event_addr, &hid_slots[slot].vid, &hid_slots[slot].pid);
                 }
             } else {
@@ -351,9 +508,86 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
 
         case GAP_EVENT_INQUIRY_COMPLETE:
             inquiry_active = false;
-            if (pairing_active && (pending_connect_cid == 0)) {
-                pairing_stop();
-                printf("BT: inquiry complete, no HID peripheral connected\n");
+            if (pairing_active && (pending_connect_cid == 0) && !ble_connect_pending) {
+                // Keep pairing window open for BLE-only finds until timeout.
+            }
+            break;
+
+        case GAP_EVENT_ADVERTISING_REPORT: {
+            gap_event_advertising_report_get_address(packet, event_addr);
+            bd_addr_type_t at = (bd_addr_type_t) gap_event_advertising_report_get_address_type(packet);
+            if (pairing_active) {
+                if (!adv_contains_hid(packet)) {
+                    break;
+                }
+                adv_maybe_name(packet, event_addr, (uint8_t) at);
+                if (inquiry_active) {
+                    gap_inquiry_stop();
+                    inquiry_active = false;
+                }
+                ble_connect_to(event_addr, at);
+                break;
+            }
+            // Not pairing: reconnect bonded LE HID peripherals when seen.
+            if (!le_addr_is_bonded(at, event_addr)) {
+                break;
+            }
+            if (!adv_contains_hid(packet) && !le_addr_is_bonded(at, event_addr)) {
+                break;
+            }
+            adv_maybe_name(packet, event_addr, (uint8_t) at);
+            ble_connect_to(event_addr, at);
+            break;
+        }
+
+        case HCI_EVENT_DISCONNECTION_COMPLETE: {
+            hci_con_handle_t handle = hci_event_disconnection_complete_get_connection_handle(packet);
+            int slot = slot_find_con_handle(handle);
+            if (slot >= 0) {
+                if (hid_slots[slot].hids_cid) {
+                    hids_client_disconnect(hid_slots[slot].hids_cid);
+                }
+                event_q_push(ConnEventKind::Disconnected, (uint8_t) slot);
+                slot_free(slot);
+            }
+            if (ble_connect_pending && (ble_pending_handle == handle)) {
+                ble_connect_pending = false;
+                ble_pending_handle = HCI_CON_HANDLE_INVALID;
+            }
+            ble_rescan_at = time_us_64() + 500000;
+            break;
+        }
+
+        case HCI_EVENT_META_GAP:
+            if (hci_event_gap_meta_get_subevent_code(packet) != GAP_SUBEVENT_LE_CONNECTION_COMPLETE) {
+                break;
+            }
+            status = gap_subevent_le_connection_complete_get_status(packet);
+            if (status != ERROR_CODE_SUCCESS) {
+                printf("BT: LE connect failed 0x%02x\n", status);
+                ble_connect_pending = false;
+                if (pairing_active) {
+                    pairing_stop();
+                } else {
+                    ble_rescan_at = time_us_64() + 1000000;
+                }
+                break;
+            }
+            {
+                hci_con_handle_t handle = gap_subevent_le_connection_complete_get_connection_handle(packet);
+                gap_subevent_le_connection_complete_get_peer_address(packet, event_addr);
+                bd_addr_type_t at = (bd_addr_type_t) gap_subevent_le_connection_complete_get_peer_address_type(packet);
+                ble_pending_handle = handle;
+                ble_connect_pending = true;
+                int slot = slot_alloc(SLOT_BLE, event_addr, (uint8_t) at);
+                if (slot < 0) {
+                    gap_disconnect(handle);
+                    ble_connect_pending = false;
+                    break;
+                }
+                hid_slots[slot].con_handle = handle;
+                printf("BT: LE connected slot=%d %s — pairing/encrypt\n", slot, bd_addr_to_str(event_addr));
+                sm_request_pairing(handle);
             }
             break;
 
@@ -362,11 +596,12 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 case HID_SUBEVENT_INCOMING_CONNECTION: {
                     uint16_t hid_cid = hid_subevent_incoming_connection_get_hid_cid(packet);
                     hid_subevent_incoming_connection_get_address(packet, event_addr);
-                    int slot = slot_alloc(event_addr, hid_cid);
+                    int slot = slot_alloc(SLOT_CLASSIC, event_addr, TECHREMAP_BT_ADDR_TYPE_BREDR);
                     if (slot < 0) {
                         hid_host_decline_connection(hid_cid);
                         break;
                     }
+                    hid_slots[slot].hid_cid = hid_cid;
                     inquiry_id_lookup(event_addr, &hid_slots[slot].vid, &hid_slots[slot].pid);
                     hid_host_accept_connection(hid_cid, HID_PROTOCOL_MODE_REPORT);
                     break;
@@ -377,10 +612,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     uint16_t hid_cid = hid_subevent_connection_opened_get_hid_cid(packet);
                     hid_subevent_connection_opened_get_bd_addr(packet, event_addr);
                     if (status != ERROR_CODE_SUCCESS) {
-                        printf("BT: HID open failed 0x%02x\n", status);
+                        printf("BT: classic HID open failed 0x%02x\n", status);
                         int slot = slot_find_cid(hid_cid);
                         if (slot < 0) {
-                            slot = slot_find_addr(event_addr);
+                            slot = slot_find_addr(event_addr, TECHREMAP_BT_ADDR_TYPE_BREDR);
                         }
                         if (slot >= 0) {
                             slot_free(slot);
@@ -393,7 +628,10 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     }
                     int slot = slot_find_cid(hid_cid);
                     if (slot < 0) {
-                        slot = slot_alloc(event_addr, hid_cid);
+                        slot = slot_alloc(SLOT_CLASSIC, event_addr, TECHREMAP_BT_ADDR_TYPE_BREDR);
+                        if (slot >= 0) {
+                            hid_slots[slot].hid_cid = hid_cid;
+                        }
                     }
                     if (slot >= 0) {
                         memcpy(hid_slots[slot].addr, event_addr, 6);
@@ -404,9 +642,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                         pending_connect_cid = 0;
                         pairing_stop();
                     }
-                    // Many controllers omit the name from inquiry EIR; ask explicitly.
                     gap_remote_name_request(event_addr, 0, 0);
-                    printf("BT: HID connected slot=%d %s\n", slot, bd_addr_to_str(event_addr));
+                    printf("BT: classic HID connected slot=%d %s\n", slot, bd_addr_to_str(event_addr));
                     break;
                 }
 
@@ -415,7 +652,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     uint16_t hid_cid = hid_subevent_descriptor_available_get_hid_cid(packet);
                     int slot = slot_find_cid(hid_cid);
                     if ((status != ERROR_CODE_SUCCESS) || (slot < 0)) {
-                        printf("BT: descriptor unavailable status=0x%02x slot=%d\n", status, slot);
+                        printf("BT: classic descriptor unavailable status=0x%02x slot=%d\n", status, slot);
                         break;
                     }
                     const uint8_t* desc = hid_descriptor_storage_get_descriptor_data(hid_cid);
@@ -477,6 +714,171 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
     }
 }
 
+static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size) {
+    (void) packet_type;
+    (void) channel;
+    (void) size;
+    if (hci_event_packet_get_type(packet) != HCI_EVENT_GATTSERVICE_META) {
+        return;
+    }
+    switch (hci_event_gattservice_meta_get_subevent_code(packet)) {
+        case GATTSERVICE_SUBEVENT_HID_SERVICE_CONNECTED: {
+            uint8_t st = gattservice_subevent_hid_service_connected_get_status(packet);
+            uint16_t hids_cid = gattservice_subevent_hid_service_connected_get_hids_cid(packet);
+            int slot = slot_find_hids_cid(hids_cid);
+            if (slot < 0) {
+                // Match by pending handle
+                slot = slot_find_con_handle(ble_pending_handle);
+                if (slot >= 0) {
+                    hid_slots[slot].hids_cid = hids_cid;
+                }
+            }
+            if (st != ERROR_CODE_SUCCESS) {
+                printf("BT: HOGP connect failed 0x%02x\n", st);
+                if (slot >= 0) {
+                    gap_disconnect(hid_slots[slot].con_handle);
+                    slot_free(slot);
+                }
+                ble_connect_pending = false;
+                if (pairing_active) {
+                    pairing_stop();
+                }
+                break;
+            }
+            if (slot < 0) {
+                break;
+            }
+            ble_connect_pending = false;
+            if (pairing_active) {
+                pairing_stop();
+            }
+            uint8_t num = gattservice_subevent_hid_service_connected_get_num_instances(packet);
+            printf("BT: HOGP ready slot=%d services=%u\n", slot, num);
+            // Use first HID service's report map as descriptor.
+            const uint8_t* desc = hids_client_descriptor_storage_get_descriptor_data(hids_cid, 0);
+            uint16_t desc_len = hids_client_descriptor_storage_get_descriptor_len(hids_cid, 0);
+            if ((desc != NULL) && (desc_len > 0) && (desc_len <= sizeof(((desc_item_t*) 0)->data))) {
+                desc_item_t item = {};
+                item.slot = (uint8_t) slot;
+                item.vid = hid_slots[slot].vid;
+                item.pid = hid_slots[slot].pid;
+                item.len = desc_len;
+                memcpy(item.data, desc, desc_len);
+                desc_q_push(&item);
+            } else {
+                printf("BT: HOGP descriptor missing/empty\n");
+            }
+            break;
+        }
+
+        case GATTSERVICE_SUBEVENT_HID_REPORT: {
+            uint16_t hids_cid = gattservice_subevent_hid_report_get_hids_cid(packet);
+            int slot = slot_find_hids_cid(hids_cid);
+            if ((slot < 0) || !hid_slots[slot].ready) {
+                break;
+            }
+            uint8_t report_id = gattservice_subevent_hid_report_get_report_id(packet);
+            const uint8_t* report = gattservice_subevent_hid_report_get_report(packet);
+            uint16_t report_len = gattservice_subevent_hid_report_get_report_len(packet);
+            // BTstack prepends report_id; strip leading 0 when descriptor has no IDs
+            // (same fix as nRF TechRemap BLE path).
+            if ((report_len >= 1) && (report_id == 0) && (report[0] == 0)) {
+                report++;
+                report_len--;
+            }
+            if ((report_len == 0) || (report_len > 64)) {
+                break;
+            }
+            report_item_t item = {};
+            item.slot = (uint8_t) slot;
+            item.len = (uint8_t) report_len;
+            memcpy(item.data, report, report_len);
+            report_q_push(&item);
+            break;
+        }
+
+        case GATTSERVICE_SUBEVENT_HID_SERVICE_DISCONNECTED: {
+            uint16_t hids_cid = gattservice_subevent_hid_service_disconnected_get_hids_cid(packet);
+            int slot = slot_find_hids_cid(hids_cid);
+            if (slot >= 0) {
+                event_q_push(ConnEventKind::Disconnected, (uint8_t) slot);
+                slot_free(slot);
+            }
+            ble_rescan_at = time_us_64() + 500000;
+            break;
+        }
+
+        default:
+            break;
+    }
+}
+
+static void sm_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packet, uint16_t size) {
+    (void) channel;
+    (void) size;
+    if (packet_type != HCI_EVENT_PACKET) {
+        return;
+    }
+
+    bool start_hogp = false;
+    hci_con_handle_t handle = HCI_CON_HANDLE_INVALID;
+
+    switch (hci_event_packet_get_type(packet)) {
+        case SM_EVENT_JUST_WORKS_REQUEST:
+            sm_just_works_confirm(sm_event_just_works_request_get_handle(packet));
+            break;
+        case SM_EVENT_NUMERIC_COMPARISON_REQUEST:
+            sm_numeric_comparison_confirm(sm_event_numeric_comparison_request_get_handle(packet));
+            break;
+        case SM_EVENT_PASSKEY_DISPLAY_NUMBER:
+            printf("BT: BLE passkey %" PRIu32 "\n", sm_event_passkey_display_number_get_passkey(packet));
+            break;
+        case SM_EVENT_PAIRING_COMPLETE:
+            handle = sm_event_pairing_complete_get_handle(packet);
+            if (sm_event_pairing_complete_get_status(packet) == ERROR_CODE_SUCCESS) {
+                printf("BT: BLE pairing OK\n");
+                start_hogp = true;
+            } else {
+                printf("BT: BLE pairing failed 0x%02x\n", sm_event_pairing_complete_get_status(packet));
+                gap_disconnect(handle);
+                ble_connect_pending = false;
+            }
+            break;
+        case SM_EVENT_REENCRYPTION_COMPLETE:
+            handle = sm_event_reencryption_complete_get_handle(packet);
+            printf("BT: BLE re-encryption complete\n");
+            start_hogp = true;
+            break;
+        default:
+            break;
+    }
+
+    if (!start_hogp || (handle == HCI_CON_HANDLE_INVALID)) {
+        return;
+    }
+    int slot = slot_find_con_handle(handle);
+    if (slot < 0) {
+        slot = slot_alloc(SLOT_BLE, ble_pending_addr, (uint8_t) ble_pending_addr_type);
+        if (slot >= 0) {
+            hid_slots[slot].con_handle = handle;
+        }
+    }
+    if (slot < 0) {
+        gap_disconnect(handle);
+        return;
+    }
+    uint16_t hids_cid = 0;
+    uint8_t st = hids_client_connect(handle, handle_hids_client_event, HID_PROTOCOL_MODE_REPORT, &hids_cid);
+    printf("BT: hids_client_connect status=0x%02x cid=%u\n", st, hids_cid);
+    if (st == ERROR_CODE_SUCCESS) {
+        hid_slots[slot].hids_cid = hids_cid;
+    } else {
+        gap_disconnect(handle);
+        slot_free(slot);
+        ble_connect_pending = false;
+    }
+}
+
 void bt_hid_host_init(void) {
     if (!queue_crit_ready) {
         critical_section_init(&queue_crit);
@@ -486,11 +888,19 @@ void bt_hid_host_init(void) {
     l2cap_init();
     sdp_init();
 
+    // BLE stack
+    sm_init();
+    sm_set_io_capabilities(IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
+    sm_set_authentication_requirements(SM_AUTHREQ_BONDING);
+    gatt_client_init();
+    att_server_init(profile_data, NULL, NULL);
+    hids_client_init(ble_hid_descriptor_storage, sizeof(ble_hid_descriptor_storage));
+
+    // Classic HID host
     hid_host_init(hid_descriptor_storage, sizeof(hid_descriptor_storage));
     hid_host_register_packet_handler(packet_handler);
 
     gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
-    // 0 = NO_BONDING (link keys were never stored — that broke reboot reconnect).
     gap_ssp_set_authentication_requirement(SSP_IO_AUTHREQ_MITM_PROTECTION_NOT_REQUIRED_GENERAL_BONDING);
     gap_set_bondable_mode(1);
 
@@ -504,6 +914,9 @@ void bt_hid_host_init(void) {
     hci_event_callback_registration.callback = &packet_handler;
     hci_add_event_handler(&hci_event_callback_registration);
 
+    sm_event_callback_registration.callback = &sm_packet_handler;
+    sm_add_event_handler(&sm_event_callback_registration);
+
     hci_power_control(HCI_POWER_ON);
 }
 
@@ -514,20 +927,42 @@ void bt_hid_host_pair_new_device(void) {
     pairing_active = true;
     pairing_led_state = false;
     pairing_led_toggle_at = 0;
+    pairing_until = time_us_64() + PAIRING_TIMEOUT_US;
+    pending_connect_cid = 0;
+    ble_connect_pending = false;
     gap_discoverable_control(1);
     gap_inquiry_start(INQUIRY_DURATION_UNITS);
     inquiry_active = true;
-    printf("BT: pairing inquiry started (~60s)\n");
+    le_scan_start(true);
+    printf("BT: pairing — classic inquiry + BLE scan (~60s)\n");
 }
 
 void bt_hid_host_clear_bonds(void) {
-    printf("BT: clearing all link keys\n");
+    printf("BT: clearing all classic + BLE bonds\n");
     for (int i = 0; i < MAX_HID_SLOTS; i++) {
-        if (hid_slots[i].used) {
+        if (!hid_slots[i].used) {
+            continue;
+        }
+        if (hid_slots[i].kind == SLOT_CLASSIC) {
             hid_host_disconnect(hid_slots[i].hid_cid);
+        } else if (hid_slots[i].kind == SLOT_BLE) {
+            if (hid_slots[i].hids_cid) {
+                hids_client_disconnect(hid_slots[i].hids_cid);
+            }
+            if (hid_slots[i].con_handle != HCI_CON_HANDLE_INVALID) {
+                gap_disconnect(hid_slots[i].con_handle);
+            }
         }
     }
     gap_delete_all_link_keys();
+    int nle = le_device_db_count();
+    for (int i = nle - 1; i >= 0; i--) {
+        int at = 0;
+        bd_addr_t a;
+        sm_key_t irk;
+        le_device_db_info(i, &at, a, irk);
+        gap_delete_bonding((bd_addr_type_t) at, a);
+    }
     techremap_bt_bonds_cleared();
     pairing_stop();
 }
@@ -537,14 +972,24 @@ bool bt_hid_host_pairing(void) {
 }
 
 bool bt_hid_host_hid_ready_for_addr(const bd_addr_t addr) {
-    int slot = slot_find_addr(addr);
+    int slot = slot_find_addr_any(addr);
     return (slot >= 0) && hid_slots[slot].ready;
 }
 
 void bt_hid_host_disconnect_addr(const bd_addr_t addr) {
-    int slot = slot_find_addr(addr);
-    if (slot >= 0) {
+    int slot = slot_find_addr_any(addr);
+    if (slot < 0) {
+        return;
+    }
+    if (hid_slots[slot].kind == SLOT_CLASSIC) {
         hid_host_disconnect(hid_slots[slot].hid_cid);
+    } else if (hid_slots[slot].kind == SLOT_BLE) {
+        if (hid_slots[slot].hids_cid) {
+            hids_client_disconnect(hid_slots[slot].hids_cid);
+        }
+        if (hid_slots[slot].con_handle != HCI_CON_HANDLE_INVALID) {
+            gap_disconnect(hid_slots[slot].con_handle);
+        }
     }
 }
 
@@ -554,24 +999,33 @@ void bt_hid_host_foreach_connected(techremap_bt_conn_cb_t cb, void* ctx) {
     }
     for (int i = 0; i < MAX_HID_SLOTS; i++) {
         if (hid_slots[i].used) {
-            cb(hid_slots[i].addr, hid_slots[i].ready, ctx);
+            cb(hid_slots[i].addr, app_addr_type_for_slot(&hid_slots[i]), hid_slots[i].ready, ctx);
         }
     }
 }
 
 void bt_hid_host_rescan(void) {
+    ble_rescan_at = time_us_64() + 200000;
 }
 
 void bt_hid_host_poll(bool* got_report) {
     *got_report = false;
 
-    // Pairing LED blink (CYW43) while looking for a new device
+    uint64_t now = time_us_64();
+
     if (pairing_active) {
-        uint64_t now = time_us_64();
-        if (now >= pairing_led_toggle_at) {
+        if ((pairing_until != 0) && (now >= pairing_until) && (pending_connect_cid == 0) && !ble_connect_pending) {
+            printf("BT: pairing timeout\n");
+            pairing_stop();
+        } else if (now >= pairing_led_toggle_at) {
             pairing_led_state = !pairing_led_state;
             cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, pairing_led_state);
             pairing_led_toggle_at = now + 150000;
+        }
+    } else if ((ble_rescan_at != 0) && (now >= ble_rescan_at) && !le_scan_active && !ble_connect_pending) {
+        ble_rescan_at = 0;
+        if (le_device_db_count() > 0) {
+            le_scan_start(false);
         }
     }
 
@@ -601,7 +1055,6 @@ void bt_hid_host_poll(bool* got_report) {
     }
 }
 
-// techremap_bt.h hooks implemented here (connection table ownership)
 bool techremap_bt_pairing(void) {
     return bt_hid_host_pairing();
 }

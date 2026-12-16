@@ -1,11 +1,8 @@
-// TechRemap config commands for the Pico 2 W classic Bluetooth HID host:
+// TechRemap config commands for the Pico W / Pico 2 W dual-mode Bluetooth HID host:
 // board info, paired device list / forget / rename, LED strip, GPIO and analog.
 //
 // Port of firmware-bluetooth/src/techremap_ble.cc without Zephyr: settings live
 // in the TechRemap 4K flash sector (same idea as firmware/src/techremap_ext.cc).
-//
-// Hardware behaviour (GPIO, ADC, WS2812, pairing list) is compile-tested only;
-// classic HID host pairing/reconnect still needs on-device validation.
 
 #include <cstring>
 
@@ -16,6 +13,8 @@
 
 // Include BTstack before our headers so bd_addr_t comes from bluetooth.h once.
 #include "btstack.h"
+#include "ble/le_device_db.h"
+#include "ble/sm.h"
 
 #include "techremap_bt.h"
 #include "crc.h"
@@ -112,7 +111,7 @@ static void forget_name_app(uint8_t addr_type, const uint8_t addr[6]) {
     names_unlock();
 }
 
-void techremap_bt_device_named(const bd_addr_t addr, const char* name, size_t len) {
+void techremap_bt_device_named(const bd_addr_t addr, uint8_t addr_type, const char* name, size_t len) {
     if ((name == NULL) || (len == 0)) {
         return;
     }
@@ -135,7 +134,7 @@ void techremap_bt_device_named(const bd_addr_t addr, const char* name, size_t le
     uint8_t app_addr[6];
     bd_to_app(addr, app_addr);
     names_lock();
-    name_entry_t* e = find_name_app(TECHREMAP_BT_ADDR_TYPE_BREDR, app_addr, true);
+    name_entry_t* e = find_name_app(addr_type, app_addr, true);
     if ((e != NULL) && !e->custom && memcmp(e->name, buf, sizeof(buf))) {
         memcpy(e->name, buf, sizeof(buf));
         ext_persist_pending = true;
@@ -284,13 +283,13 @@ static list_entry_t* list_find(uint8_t addr_type, const uint8_t addr[6]) {
     return NULL;
 }
 
-static void list_add_conn(const bd_addr_t addr, bool hid_ready, void* /*ctx*/) {
+static void list_add_conn(const bd_addr_t addr, uint8_t addr_type, bool hid_ready, void* /*ctx*/) {
     uint8_t app_addr[6];
     bd_to_app(addr, app_addr);
-    list_entry_t* e = list_find(TECHREMAP_BT_ADDR_TYPE_BREDR, app_addr);
+    list_entry_t* e = list_find(addr_type, app_addr);
     if ((e == NULL) && (list_count < (uint8_t) (sizeof(list) / sizeof(list[0])))) {
         e = &list[list_count++];
-        e->addr_type = TECHREMAP_BT_ADDR_TYPE_BREDR;
+        e->addr_type = addr_type;
         memcpy(e->addr, app_addr, 6);
         e->flags = 0;
     }
@@ -321,6 +320,25 @@ static void build_list() {
             list_count++;
         }
         gap_link_key_iterator_done(&it);
+    }
+    int nle = le_device_db_count();
+    for (int i = 0; i < nle; i++) {
+        if (list_count >= (uint8_t) (sizeof(list) / sizeof(list[0]))) {
+            break;
+        }
+        int at = 0;
+        bd_addr_t addr;
+        sm_key_t irk;
+        le_device_db_info(i, &at, addr, irk);
+        uint8_t app_addr[6];
+        bd_to_app(addr, app_addr);
+        if (list_find((uint8_t) at, app_addr) != NULL) {
+            continue;
+        }
+        list[list_count].addr_type = (uint8_t) at;
+        memcpy(list[list_count].addr, app_addr, 6);
+        list[list_count].flags = TECHREMAP_BT_PAIRED;
+        list_count++;
     }
     techremap_bt_foreach_connected(list_add_conn, NULL);
 }
@@ -574,7 +592,11 @@ bool techremap_ext_handle_set(const set_feature_t* request) {
             const tr_bt_forget_t* in = (const tr_bt_forget_t*) request->data;
             bd_addr_t bd;
             app_to_bd(in->addr, bd);
-            gap_drop_link_key_for_bd_addr(bd);
+            if (in->addr_type == TECHREMAP_BT_ADDR_TYPE_BREDR) {
+                gap_drop_link_key_for_bd_addr(bd);
+            } else {
+                gap_delete_bonding((bd_addr_type_t) in->addr_type, bd);
+            }
             techremap_bt_disconnect_addr(bd);
             forget_name_app(in->addr_type, in->addr);
             techremap_bt_rescan();

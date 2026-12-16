@@ -1,7 +1,7 @@
-// TechRemap / HID Remapper — Pico W / Pico 2 W classic Bluetooth HID host.
+// TechRemap / HID Remapper — Pico W / Pico 2 W dual-mode Bluetooth HID host.
 //
 // Presents as USB device "MT Bluetooth Hub" to the PC; remaps reports from up
-// to four classic (BR/EDR) HID peripherals via BTstack + CYW43439.
+// to four classic (BR/EDR) and/or BLE HOGP HID peripherals via BTstack + CYW43439.
 //
 // Blend of firmware/src/main.cc (USB device / remapper) and BTstack hid_host_demo.
 // Classic HID host pairing and reconnect are not yet validated on hardware.

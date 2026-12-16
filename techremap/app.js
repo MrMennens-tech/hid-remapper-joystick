@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=12';
-import * as M from './model.js?v=12';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=12';
-import { t, tKey, setLang, lang } from './i18n.js?v=12';
+import * as Dev from './device.js?v=13';
+import * as M from './model.js?v=13';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=13';
+import { t, tKey, setLang, lang } from './i18n.js?v=13';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840', 11: 'Raspberry Pi Pico 2 W (Bluetooth)', 12: 'Raspberry Pi Pico W (Bluetooth)' };
@@ -398,8 +398,8 @@ const FIRMWARE = [
     { file: 'firmware/techremap_board_v8.uf2', name: 'HID Remapper-bord v8', note: 'Bord met één jack voor analoge invoer.' },
     { file: 'firmware/techremap_ble_xiao_nrf52840.uf2', name: 'Seeed XIAO nRF52840 (Bluetooth)', note: 'Ontvangt Bluetooth-apparaten. Klik twee keer snel op de resetknop; er verschijnt een schijf (XIAO-SENSE). Sleep het bestand erop.' },
     { file: 'firmware/techremap_ble_mdk_dongle.uf2', name: 'makerdiary nRF52840 MDK USB Dongle (Bluetooth)', note: 'Ontvangt Bluetooth-apparaten. Druk twee keer snel op het knopje; er verschijnt een USB-schijf. Sleep het bestand erop. Alleen voor de dongle met UF2-bootloader (geleverd sinds 2023).' },
-    { file: 'firmware/techremap_bt_pico2w.uf2', name: 'Raspberry Pi Pico 2 W (Bluetooth)', note: 'Ontvangt classic Bluetooth-controllers (en kan later ook BLE). Houd BOOTSEL ingedrukt terwijl je steekt; er verschijnt een schijf RP2350. Sleep het bestand erop.' },
-    { file: 'firmware/techremap_bt_picow.uf2', name: 'Raspberry Pi Pico W (Bluetooth)', note: 'Zelfde classic-Bluetooth-firmware als de Pico 2 W, voor de originele Pico W (RP2040). Houd BOOTSEL ingedrukt; schijf RPI-RP2. Experimenteel — handig om te testen als je nog geen Pico 2 W hebt.' },
+    { file: 'firmware/techremap_bt_pico2w.uf2', name: 'Raspberry Pi Pico 2 W (Bluetooth)', note: 'Ontvangt classic én BLE controllers (dual-mode). Houd BOOTSEL ingedrukt terwijl je steekt; er verschijnt een schijf RP2350. Sleep het bestand erop.' },
+    { file: 'firmware/techremap_bt_picow.uf2', name: 'Raspberry Pi Pico W (Bluetooth)', note: 'Zelfde dual-mode Bluetooth-firmware als de Pico 2 W (classic + BLE), voor de originele Pico W (RP2040). Houd BOOTSEL ingedrukt; schijf RPI-RP2.' },
     { file: 'firmware/techremap_board_v8_3adc.uf2', name: 'HID Remapper-bord v8, 3 analoge ingangen', note: 'Aangepaste v8 met GPIO26, 27 en 28 als analoog en een NeoPixel (standaard op GP16, te wijzigen onder Bord inrichten).' },
 ];
 function firmwareHTML() {

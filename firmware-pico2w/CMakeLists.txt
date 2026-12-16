@@ -81,8 +81,12 @@ target_link_libraries(${TECHREMAP_BT_TARGET}
   tinyusb_board
   pico_cyw43_arch_none
   pico_btstack_classic
+  pico_btstack_ble
   pico_btstack_cyw43
 )
+
+# Minimal ATT DB for BLE central (phones/OS may query GAP while we host HOGP).
+pico_btstack_make_gatt_header(${TECHREMAP_BT_TARGET} PRIVATE ${CMAKE_CURRENT_LIST_DIR}/hog_host.gatt)
 
 pico_enable_stdio_usb(${TECHREMAP_BT_TARGET} 0)
 pico_enable_stdio_uart(${TECHREMAP_BT_TARGET} 1)

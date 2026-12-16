@@ -1,5 +1,5 @@
-// BTstack config for TechRemap Pico 2 W classic HID host.
-// Based on pico-examples pico_w/bt/config/btstack_config.h.
+// BTstack config for TechRemap Pico W / Pico 2 W dual-mode HID host
+// (classic BR/EDR + BLE HOGP). Based on pico-examples pico_w/bt/config.
 // Do NOT define ENABLE_CLASSIC / ENABLE_BLE here — pico_btstack_* libs do that.
 
 #ifndef _PICO_BTSTACK_BTSTACK_CONFIG_H
@@ -41,13 +41,13 @@
 #define MAX_NR_BNEP_CHANNELS 1
 #define MAX_NR_BNEP_SERVICES 1
 #define MAX_NR_BTSTACK_LINK_KEY_DB_MEMORY_ENTRIES 2
-#define MAX_NR_GATT_CLIENTS 1
+#define MAX_NR_GATT_CLIENTS 4
 #define MAX_NR_HCI_CONNECTIONS 4
 #define MAX_NR_HID_HOST_CONNECTIONS 4
-#define MAX_NR_HIDS_CLIENTS 1
+#define MAX_NR_HIDS_CLIENTS 4
 #define MAX_NR_HFP_CONNECTIONS 1
-// HID needs 2 L2CAP channels per connection (control + interrupt); leave headroom for SDP
-#define MAX_NR_L2CAP_CHANNELS 12
+// Classic HID: 2 L2CAP channels each; BLE uses ATT. Leave headroom for SDP.
+#define MAX_NR_L2CAP_CHANNELS 16
 #define MAX_NR_L2CAP_SERVICES 5
 #define MAX_NR_RFCOMM_CHANNELS 1
 #define MAX_NR_RFCOMM_MULTIPLEXERS 1

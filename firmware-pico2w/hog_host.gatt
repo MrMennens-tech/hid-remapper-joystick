@@ -1,0 +1,3 @@
+// Minimal GATT DB so ATT server can answer OS queries while we act as HOGP host.
+PRIMARY_SERVICE, GAP_SERVICE
+CHARACTERISTIC, GAP_DEVICE_NAME, READ, "MT Bluetooth Hub"
