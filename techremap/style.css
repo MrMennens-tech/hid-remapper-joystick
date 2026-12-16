@@ -325,3 +325,5 @@ a.btn { text-decoration: none; display: inline-block; }
 @keyframes led-flash { 0% { opacity: 1; } 15% { opacity: 0.15; } }
 @media (prefers-reduced-motion: reduce) { .led-legend .sw { animation: none !important; } }
 .bt-name input { font: inherit; font-weight: 600; padding: 6px 10px; border: 1px solid var(--border-hi); border-radius: 8px; background: var(--bg, transparent); color: inherit; max-width: 260px; margin-bottom: 3px; }
+.hold-opt { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.hold-opt input { margin-top: 3px; flex: none; }
