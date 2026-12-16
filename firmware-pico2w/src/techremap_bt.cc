@@ -68,6 +68,7 @@ struct name_entry_t {
 static name_entry_t names[TECHREMAP_BT_MAX_NAMES];
 static mutex_t names_mutex;
 static bool names_mutex_ready = false;
+static volatile bool ext_persist_pending = false;
 
 static void names_lock() {
     if (names_mutex_ready) {
@@ -137,6 +138,7 @@ void techremap_bt_device_named(const bd_addr_t addr, const char* name, size_t le
     name_entry_t* e = find_name_app(TECHREMAP_BT_ADDR_TYPE_BREDR, app_addr, true);
     if ((e != NULL) && !e->custom && memcmp(e->name, buf, sizeof(buf))) {
         memcpy(e->name, buf, sizeof(buf));
+        ext_persist_pending = true;
     }
     names_unlock();
 }
@@ -147,6 +149,11 @@ void techremap_bt_bonds_cleared() {
         e.used = false;
     }
     names_unlock();
+    ext_persist_pending = true;
+}
+
+bool techremap_bt_persist_pending() {
+    return ext_persist_pending;
 }
 
 // ── LED / pin names / analog in the TechRemap flash sector ──────────────────
@@ -249,6 +256,7 @@ void techremap_ext_persist() {
     if (memcmp(buffer, techremap_ext_flash(), TR_SECTOR_SIZE) != 0) {
         techremap_ext_write_flash(buffer);
     }
+    ext_persist_pending = false;
 }
 
 void techremap_bt_persist() {
@@ -557,6 +565,7 @@ bool techremap_ext_handle_set(const set_feature_t* request) {
             if (e != NULL) {
                 memcpy(e->name, in->name, sizeof(e->name));
                 e->custom = (in->name[0] != 0);
+                ext_persist_pending = true;
             }
             names_unlock();
             return true;

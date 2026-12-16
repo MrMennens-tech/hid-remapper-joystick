@@ -286,6 +286,23 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             gap_ssp_confirmation_response(event_addr);
             break;
 
+        case HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE: {
+            if (hci_event_remote_name_request_complete_get_status(packet) != ERROR_CODE_SUCCESS) {
+                break;
+            }
+            hci_event_remote_name_request_complete_get_bd_addr(packet, event_addr);
+            const char* remote_name = hci_event_remote_name_request_complete_get_remote_name(packet);
+            if (remote_name != NULL) {
+                size_t nlen = 0;
+                while ((nlen < 248) && (remote_name[nlen] != 0)) {
+                    nlen++;
+                }
+                techremap_bt_device_named(event_addr, remote_name, nlen);
+                printf("BT: remote name '%.*s' for %s\n", (int) nlen, remote_name, bd_addr_to_str(event_addr));
+            }
+            break;
+        }
+
         case GAP_EVENT_INQUIRY_RESULT: {
             if (!pairing_active) {
                 break;
@@ -375,6 +392,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                         pending_connect_cid = 0;
                         pairing_stop();
                     }
+                    // Many controllers omit the name from inquiry EIR; ask explicitly.
+                    gap_remote_name_request(event_addr, 0, 0);
                     printf("BT: HID connected slot=%d %s\n", slot, bd_addr_to_str(event_addr));
                     break;
                 }
@@ -459,7 +478,9 @@ void bt_hid_host_init(void) {
     hid_host_register_packet_handler(packet_handler);
 
     gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
-    gap_ssp_set_authentication_requirement(0);
+    // 0 = NO_BONDING (link keys were never stored — that broke reboot reconnect).
+    gap_ssp_set_authentication_requirement(SSP_IO_AUTHREQ_MITM_PROTECTION_NOT_REQUIRED_GENERAL_BONDING);
+    gap_set_bondable_mode(1);
 
     gap_set_default_link_policy_settings(LM_LINK_POLICY_ENABLE_SNIFF_MODE | LM_LINK_POLICY_ENABLE_ROLE_SWITCH);
     hci_set_master_slave_policy(HCI_ROLE_MASTER);

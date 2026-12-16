@@ -31,6 +31,7 @@ typedef uint8_t bd_addr_t[BD_ADDR_LEN];
 void techremap_bt_init(void);     // load TechRemap flash sector (LED, pins, names)
 void techremap_bt_start(void);    // after cyw43/BT up: apply LED strip if configured
 void techremap_bt_persist(void);  // when the remapper config is saved
+bool techremap_bt_persist_pending(void);  // true after a name/LED/analog change
 void techremap_bt_bonds_cleared(void);
 void techremap_bt_device_named(const bd_addr_t addr, const char* name, size_t len);
 

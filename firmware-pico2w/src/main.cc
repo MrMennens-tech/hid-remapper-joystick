@@ -329,6 +329,9 @@ int main() {
             persist_config_return_code = persist_config();
             techremap_bt_persist();
             need_to_persist_config = false;
+        } else if (techremap_bt_persist_pending()) {
+            // Device names / LED / analog changed outside a full config save.
+            techremap_bt_persist();
         }
 
         ws2812_strip_task();
