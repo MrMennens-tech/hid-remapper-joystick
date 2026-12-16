@@ -437,16 +437,35 @@ static void adv_maybe_name(const uint8_t* packet, const bd_addr_t addr, uint8_t 
     }
 }
 
+// le_device_db_count() is the number of bonds, not the highest index. Entries
+// stay at the index they were stored at, so a deleted slot 0 hides a bond at
+// slot 1 if you only walk 0..count-1. That walk also reported the empty slot
+// as 00:00:00:00:00:00.
+static bool le_db_get(int index, int* addr_type, bd_addr_t addr) {
+    int at = BD_ADDR_TYPE_UNKNOWN;
+    sm_key_t irk;
+    le_device_db_info(index, &at, addr, irk);
+    if (addr_type != NULL) {
+        *addr_type = at;
+    }
+    if (at == BD_ADDR_TYPE_UNKNOWN) {
+        return false;
+    }
+    return ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) != 0);
+}
+
 // Identity types are 2/3 (public/random with the 0x02 bit). The bond DB stores
 // 0/1. A resolved advertising report uses 2/3 for the same address bytes.
 static bool le_addr_is_bonded(bd_addr_type_t addr_type, const bd_addr_t addr) {
-    int count = le_device_db_count();
+    (void) addr_type;
+    int count = le_device_db_max_count();
     for (int i = 0; i < count; i++) {
         int at = 0;
         bd_addr_t a;
-        sm_key_t irk;
-        le_device_db_info(i, &at, a, irk);
-        if ((memcmp(a, addr, 6) == 0) && ((at & 1) == ((int) addr_type & 1))) {
+        if (!le_db_get(i, &at, a)) {
+            continue;
+        }
+        if (memcmp(a, addr, 6) == 0) {
             return true;
         }
     }
@@ -527,10 +546,6 @@ static void ble_connect_to(const bd_addr_t addr, bd_addr_type_t addr_type) {
     }
 }
 
-static bool addr_is_zero(const bd_addr_t addr) {
-    return ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) == 0);
-}
-
 static bool desc_has_report_id(const uint8_t* desc, uint16_t len, uint8_t id) {
     for (uint16_t i = 0; (i + 1) < len; i++) {
         if ((desc[i] == 0x85) && (desc[i + 1] == id)) {
@@ -574,17 +589,26 @@ static bool ble_link_up(void) {
     return false;
 }
 
+static bool addr_is_rpa(bd_addr_type_t addr_type, const bd_addr_t addr) {
+    // bd_addr_t[0] is the first printed octet. Resolvable private addresses
+    // have the top two bits 01.
+    if ((addr_type & 1) == 0) {
+        return false;
+    }
+    return (addr[0] & 0xC0) == 0x40;
+}
+
+static bd_addr_t rpa_lookup_addr;
+static bool rpa_lookup_busy = false;
+
 static bool ble_bond_missing(void) {
-    int nle = le_device_db_count();
+    int nle = le_device_db_max_count();
     for (int i = 0; i < nle; i++) {
         int at = 0;
         bd_addr_t addr;
-        sm_key_t irk;
-        le_device_db_info(i, &at, addr, irk);
-        if (addr_is_zero(addr)) {
+        if (!le_db_get(i, &at, addr)) {
             continue;
         }
-        (void) irk;
         if (slot_find_le_addr(addr) < 0) {
             return true;
         }
@@ -610,6 +634,7 @@ static void ble_reconnect_poll(uint64_t now) {
             printf("BT: BLE reconnect scan done\n");
             le_scan_stop();
             reconnect_scan = false;
+            rpa_lookup_busy = false;
             reconnect_next_at = now + RECONNECT_PAUSE_US;
         }
         return;
@@ -620,7 +645,7 @@ static void ble_reconnect_poll(uint64_t now) {
     if (!ble_bond_missing()) {
         return;
     }
-    printf("BT: BLE reconnect scan (bonded devices only)\n");
+    printf("BT: BLE reconnect scan\n");
     // Set the flag first: gap_start_scan can deliver an ad before it returns.
     reconnect_scan = true;
     reconnect_scan_until = now + RECONNECT_SCAN_US;
@@ -655,13 +680,16 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                     }
                     gap_link_key_iterator_done(&it);
                 }
-                int nle = le_device_db_count();
-                for (int i = 0; i < nle; i++) {
+                int nle_slots = le_device_db_max_count();
+                int nle = 0;
+                for (int i = 0; i < nle_slots; i++) {
                     int at = 0;
                     bd_addr_t a;
-                    sm_key_t irk;
-                    le_device_db_info(i, &at, a, irk);
-                    printf("BT: BLE bond %s type=%d\n", bd_addr_to_str(a), at);
+                    if (!le_db_get(i, &at, a)) {
+                        continue;
+                    }
+                    nle++;
+                    printf("BT: BLE bond [%d] %s type=%d\n", i, bd_addr_to_str(a), at);
                 }
                 // Let a classic link enter sniff before the first BLE scan.
                 reconnect_next_at = time_us_64() + 2000000;
@@ -748,16 +776,29 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             bd_addr_type_t at = (bd_addr_type_t) gap_event_advertising_report_get_address_type(packet);
             uint8_t ev = gap_event_advertising_report_get_advertising_event_type(packet);
             bool bonded = le_addr_is_bonded(at, event_addr);
+            bool hid = adv_contains_hid(packet);
+            // 0 ADV_IND, 1 ADV_DIRECT_IND, 4 SCAN_RSP. The HID UUID is often only
+            // in the scan response, which is how the pair button finds the glasses.
+            bool connectable = (ev == 0) || (ev == 1) || (ev == 4);
             if (pairing_active) {
-                // New HID ads, or a bonded peer that wakes while you pressed pair.
-                if (!adv_contains_hid(packet) && !bonded) {
+                if (!hid && !bonded) {
                     break;
                 }
-            } else if (!bonded || ((ev != 0) && (ev != 1))) {
-                // Reconnect only connects ADV_IND / ADV_DIRECT_IND of a known bond.
+            } else if ((bonded || hid) && connectable) {
+                printf("BT: BLE reconnect ad %s type=%u ev=%u hid=%u bond=%u\n",
+                       bd_addr_to_str(event_addr), at, ev, hid ? 1 : 0, bonded ? 1 : 0);
+            } else if (reconnect_scan && !rpa_lookup_busy && !ble_connect_pending &&
+                       addr_is_rpa(at, event_addr)) {
+                // Directed reconnect ads often have no HID UUID and a fresh
+                // private address. Ask the bond DB if this RPA is ours.
+                if (sm_address_resolution_lookup(BD_ADDR_TYPE_LE_RANDOM, event_addr) == 0) {
+                    memcpy(rpa_lookup_addr, event_addr, 6);
+                    rpa_lookup_busy = true;
+                    printf("BT: BLE resolve RPA %s\n", bd_addr_to_str(event_addr));
+                }
                 break;
             } else {
-                printf("BT: BLE reconnect ad %s type=%u ev=%u\n", bd_addr_to_str(event_addr), at, ev);
+                break;
             }
             adv_maybe_name(packet, event_addr, (uint8_t) at);
             if (inquiry_active) {
@@ -1156,6 +1197,29 @@ static void sm_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* pa
     hci_con_handle_t handle = HCI_CON_HANDLE_INVALID;
 
     switch (hci_event_packet_get_type(packet)) {
+        case SM_EVENT_IDENTITY_RESOLVING_SUCCEEDED: {
+            rpa_lookup_busy = false;
+            if (!reconnect_scan || ble_connect_pending || pairing_active) {
+                break;
+            }
+            bd_addr_t resolved;
+            sm_event_identity_resolving_succeeded_get_address(packet, resolved);
+            if (memcmp(resolved, rpa_lookup_addr, 6) != 0) {
+                break;
+            }
+            bd_addr_type_t resolved_type =
+                (bd_addr_type_t) sm_event_identity_resolving_succeeded_get_addr_type(packet);
+            printf("BT: BLE RPA resolved %s\n", bd_addr_to_str(resolved));
+            ble_connect_to(resolved, resolved_type);
+            reconnect_scan = false;
+            if (!ble_connect_pending) {
+                reconnect_next_at = time_us_64() + RECONNECT_PAUSE_US;
+            }
+            break;
+        }
+        case SM_EVENT_IDENTITY_RESOLVING_FAILED:
+            rpa_lookup_busy = false;
+            break;
         case SM_EVENT_JUST_WORKS_REQUEST:
             sm_just_works_confirm(sm_event_just_works_request_get_handle(packet));
             break;
@@ -1282,6 +1346,7 @@ void bt_hid_host_pair_new_device(void) {
         ble_connect_pending = false;
     }
     reconnect_scan = false;
+    rpa_lookup_busy = false;
     gap_discoverable_control(1);
     gap_inquiry_start(INQUIRY_DURATION_UNITS);
     inquiry_active = true;
@@ -1307,12 +1372,13 @@ void bt_hid_host_clear_bonds(void) {
         }
     }
     gap_delete_all_link_keys();
-    int nle = le_device_db_count();
+    int nle = le_device_db_max_count();
     for (int i = nle - 1; i >= 0; i--) {
         int at = 0;
         bd_addr_t a;
-        sm_key_t irk;
-        le_device_db_info(i, &at, a, irk);
+        if (!le_db_get(i, &at, a)) {
+            continue;
+        }
         gap_delete_bonding((bd_addr_type_t) at, a);
     }
     techremap_bt_bonds_cleared();

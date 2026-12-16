@@ -322,15 +322,19 @@ static void build_list() {
         }
         gap_link_key_iterator_done(&it);
     }
-    int nle = le_device_db_count();
+    int nle = le_device_db_max_count();
     for (int i = 0; i < nle; i++) {
         if (list_count >= (uint8_t) (sizeof(list) / sizeof(list[0]))) {
             break;
         }
-        int at = 0;
+        int at = BD_ADDR_TYPE_UNKNOWN;
         bd_addr_t addr;
         sm_key_t irk;
         le_device_db_info(i, &at, addr, irk);
+        if ((at == BD_ADDR_TYPE_UNKNOWN) ||
+            ((addr[0] | addr[1] | addr[2] | addr[3] | addr[4] | addr[5]) == 0)) {
+            continue;
+        }
         uint8_t app_addr[6];
         bd_to_app(addr, app_addr);
         if (list_find((uint8_t) at, app_addr) != NULL) {
