@@ -39,6 +39,16 @@
 #define COD_MAJOR_PERIPHERAL 0x05
 #define PAIRING_TIMEOUT_US (60ULL * 1000000ULL)
 
+// Classic sniff. The Access Controller otherwise streams a 78-byte report
+// hundreds of times a second and the shared radio cannot keep up.
+// Interval is in units of 0.625 ms and must be even. 8 = 5.0 ms (~200 Hz).
+// attempt 1: one receive slot at each anchor. The controller may refuse.
+#define CLASSIC_SNIFF_MIN 8
+#define CLASSIC_SNIFF_MAX 8
+#define CLASSIC_SNIFF_ATTEMPT 1
+#define CLASSIC_SNIFF_TIMEOUT 1
+#define CLASSIC_SNIFF_MAX_TRIES 3
+
 // HID-friendly LE link. BTstack defaults are 10–30 ms with slave latency 4.
 // 7.5 ms with a 10 ms connection-event hint is longer than the interval, so the
 // CYW43439 drops packets and a lone BLE controller stutters. 10–15 ms fits one
@@ -81,6 +91,11 @@ struct hid_slot_t {
     // 3 drop the sequence byte and present the report as 0x01, 4 do not switch.
     uint8_t sony_mode;
     volatile bool sony_seen_31;  // a full 0x31 report has actually arrived
+    // Classic sniff. The controller may refuse; sniff_slots is 0 until HCI says sniff.
+    uint64_t sniff_at;
+    uint16_t sniff_slots;  // accepted interval, units of 0.625 ms
+    uint8_t sniff_tries;
+    bool in_sniff;
 };
 
 static hid_slot_t hid_slots[MAX_HID_SLOTS];
@@ -290,8 +305,11 @@ static int slot_find_hids_cid(uint16_t hids_cid) {
 }
 
 static int slot_find_con_handle(hci_con_handle_t handle) {
+    if (handle == HCI_CON_HANDLE_INVALID) {
+        return -1;
+    }
     for (int i = 0; i < MAX_HID_SLOTS; i++) {
-        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_BLE) && (hid_slots[i].con_handle == handle)) {
+        if (hid_slots[i].used && (hid_slots[i].con_handle == handle)) {
             return i;
         }
     }
@@ -699,6 +717,31 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
             break;
         }
 
+        case HCI_EVENT_MODE_CHANGE: {
+            uint8_t mode_st = hci_event_mode_change_get_status(packet);
+            hci_con_handle_t mode_handle = hci_event_mode_change_get_handle(packet);
+            uint8_t link_mode = hci_event_mode_change_get_mode(packet);
+            uint16_t sniff_slots = hci_event_mode_change_get_interval(packet);
+            unsigned sniff_cs = (unsigned) sniff_slots * 625u / 10u;
+            printf("BT: mode change status=0x%02x handle=%u mode=%u interval=%u (%u.%02u ms)\n", mode_st,
+                   mode_handle, link_mode, sniff_slots, sniff_cs / 100u, sniff_cs % 100u);
+            int mode_slot = slot_find_con_handle(mode_handle);
+            if ((mode_slot >= 0) && (hid_slots[mode_slot].kind == SLOT_CLASSIC)) {
+                if ((mode_st == ERROR_CODE_SUCCESS) && (link_mode == 2)) {
+                    hid_slots[mode_slot].in_sniff = true;
+                    hid_slots[mode_slot].sniff_slots = sniff_slots;
+                    hid_slots[mode_slot].sniff_at = 0;
+                } else {
+                    hid_slots[mode_slot].in_sniff = false;
+                    hid_slots[mode_slot].sniff_slots = 0;
+                    if (hid_slots[mode_slot].sniff_tries < 3) {
+                        hid_slots[mode_slot].sniff_at = time_us_64() + 1000000;
+                    }
+                }
+            }
+            break;
+        }
+
         case HCI_EVENT_DISCONNECTION_COMPLETE: {
             hci_con_handle_t handle = hci_event_disconnection_complete_get_connection_handle(packet);
             int slot = slot_find_con_handle(handle);
@@ -835,6 +878,11 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                         hid_slots[slot].sony_pending = false;
                         hid_slots[slot].sony_mode = 0;
                         hid_slots[slot].sony_seen_31 = false;
+                        hid_slots[slot].in_sniff = false;
+                        hid_slots[slot].sniff_tries = 0;
+                        hid_slots[slot].sniff_at = 0;
+                        hid_slots[slot].sniff_slots = 0;
+                        hid_slots[slot].con_handle = HCI_CON_HANDLE_INVALID;
                     }
                     if (hid_cid == pending_connect_cid) {
                         pending_connect_cid = 0;
@@ -1366,22 +1414,53 @@ void bt_hid_host_poll(bool* got_report) {
         printf("BT: descriptor parsed slot=%d vid=%04x pid=%04x len=%u report_ids=%d hub=%u\n", desc.slot, desc.vid,
                desc.pid, desc.len, has_report_id_theirs[interface] ? 1 : 0, (unsigned) (desc.slot + 1));
         sony_decide_mode(desc.slot);
+        if ((desc.slot < MAX_HID_SLOTS) && (hid_slots[desc.slot].kind == SLOT_CLASSIC) &&
+            (hid_slots[desc.slot].sniff_tries == 0)) {
+            hid_slots[desc.slot].sniff_at = now + 400000;
+        }
     }
 
     static uint64_t sony_retry_at = 0;
     if (now >= sony_retry_at) {
-        bool want_enable = false;
+        bool failed = false;
         for (int i = 0; i < MAX_HID_SLOTS; i++) {
             uint8_t mode = hid_slots[i].sony_mode;
-            if (hid_slots[i].used && (mode >= 1) && (mode <= 3) && !hid_slots[i].sony_seen_31) {
-                want_enable = true;
+            // One output report turns on the full input. Repeating it costs airtime.
+            if (hid_slots[i].used && (mode >= 1) && (mode <= 3) && !hid_slots[i].sony_full) {
                 if (sony_enable_full_report(hid_slots[i].hid_cid)) {
                     hid_slots[i].sony_full = true;
+                } else {
+                    failed = true;
                 }
             }
         }
-        if (want_enable) {
+        if (failed) {
             sony_retry_at = now + 500000;
+        }
+    }
+
+    for (int i = 0; i < MAX_HID_SLOTS; i++) {
+        if (!hid_slots[i].used || (hid_slots[i].kind != SLOT_CLASSIC) || !hid_slots[i].ready || hid_slots[i].in_sniff) {
+            continue;
+        }
+        if ((hid_slots[i].sniff_tries >= CLASSIC_SNIFF_MAX_TRIES) || (hid_slots[i].sniff_at == 0) ||
+            (now < hid_slots[i].sniff_at)) {
+            continue;
+        }
+        hci_connection_t* acl = hci_connection_for_bd_addr_and_type(hid_slots[i].addr, BD_ADDR_TYPE_ACL);
+        if ((acl == NULL) || (acl->con_handle == HCI_CON_HANDLE_INVALID)) {
+            hid_slots[i].sniff_at = now + 500000;
+            continue;
+        }
+        hid_slots[i].con_handle = acl->con_handle;
+        uint8_t sniff_st = gap_sniff_mode_enter(acl->con_handle, CLASSIC_SNIFF_MIN, CLASSIC_SNIFF_MAX,
+                                                 CLASSIC_SNIFF_ATTEMPT, CLASSIC_SNIFF_TIMEOUT);
+        hid_slots[i].sniff_tries++;
+        hid_slots[i].sniff_at = 0;
+        printf("BT: sniff request slot=%d handle=%u status=0x%02x try=%u\n", i, acl->con_handle, sniff_st,
+               hid_slots[i].sniff_tries);
+        if ((sniff_st != ERROR_CODE_SUCCESS) && (hid_slots[i].sniff_tries < CLASSIC_SNIFF_MAX_TRIES)) {
+            hid_slots[i].sniff_at = now + 1000000;
         }
     }
 
@@ -1453,12 +1532,22 @@ void bt_hid_host_get_stats(bt_radio_stats_t* out) {
     out->disc_reason = stat_disc_reason;
     out->disc_count = __atomic_load_n(&stat_disc_count, __ATOMIC_RELAXED);
     uint8_t links = 0;
+    uint16_t sniff_ui = 0;
     for (int i = 0; i < MAX_HID_SLOTS; i++) {
-        if (hid_slots[i].used && (hid_slots[i].kind == SLOT_BLE)) {
+        if (!hid_slots[i].used) {
+            continue;
+        }
+        if (hid_slots[i].kind == SLOT_BLE) {
             links++;
+        } else if (hid_slots[i].in_sniff && (hid_slots[i].sniff_slots != 0)) {
+            // Sniff slots are 0.625 ms. The panel multiplies this field by 1.25.
+            sniff_ui = (uint16_t) (hid_slots[i].sniff_slots / 2);
         }
     }
     out->ble_links = links;
+    if (links == 0) {
+        out->interval = sniff_ui;
+    }
 }
 
 void bt_hid_host_log_stats(void) {

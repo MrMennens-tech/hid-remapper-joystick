@@ -37,7 +37,7 @@ struct __attribute__((packed)) bt_radio_stats_t {
     uint32_t dropped;
     uint16_t truncated;
     uint16_t not_ready;
-    uint16_t interval;  // BLE connection interval, units of 1.25 ms; 0 if no link
+    uint16_t interval;  // 1.25 ms units. BLE interval, or classic sniff when no BLE link. 0 = none
     uint16_t latency;
     uint8_t last_len;
     uint8_t last_id;
