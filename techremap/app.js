@@ -1,9 +1,9 @@
 // TechRemap - the screen. State lives in `S`; every change ends in render().
 
-import * as Dev from './device.js?v=11';
-import * as M from './model.js?v=11';
-import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=11';
-import { t, tKey, setLang, lang } from './i18n.js?v=11';
+import * as Dev from './device.js?v=12';
+import * as M from './model.js?v=12';
+import { DEVICES, DEVICE_ORDER, PANEL_W, keyName } from './pads.js?v=12';
+import { t, tKey, setLang, lang } from './i18n.js?v=12';
 
 const CLASSIC_URL = 'https://www.remapper.org/config/';   // HID Remapper's own tool
 const BOARD_NAMES = { 1: 'Waveshare RP2040-Zero', 2: 'Waveshare RP2350-USB-A', 3: 'HID Remapper-bord v1, v2, v5 of v6', 4: 'HID Remapper-bord v7', 5: 'HID Remapper-bord v8', 6: 'HID Remapper-bord v3 of v4', 7: 'HID Remapper-bord v8, 3 analoge ingangen', 8: 'Seeed XIAO nRF52840', 9: 'makerdiary nRF52840 MDK USB Dongle', 10: 'Pro Micro nRF52840' };
@@ -24,6 +24,7 @@ const S = {
     tab: 'remap', shown: -1, selected: null,
     listen: null,        // { id, layer }: waiting for a press for this control
     listenSwitch: null,  // { type, from, to }: waiting for a press for a layer switch
+    listenReset: null,   // control id: waiting for the button that centres a held stick
     pending: null,       // input pressed first, waiting for a click on a control
     last: null,          // { text, undo }: last change, for "Ongedaan maken"
     active: new Map(),   // inputs currently pressed -> time last seen
@@ -138,7 +139,13 @@ function onInput(usage, value) {
     schedulePressed();
 }
 function captured(usage) {
-    if (S.listenSwitch) {
+    if (S.listenReset) {
+        if (M.isAnalog(usage)) return;          // a button, not the movement itself
+        const control = device().controls[S.listenReset];
+        S.listenReset = null;
+        if (control) { M.setHold(S.cfg, control, true, { reset: usage }); S.dirty = true; S.last = null; }
+        toast(t('{source} zet de stick terug naar het midden.', { source: sourceName(usage) }));
+    } else if (S.listenSwitch) {
         const { type, from, to } = S.listenSwitch;
         S.listenSwitch = null;
         const msg = type === 'goto' ? '{source} gaat naar laag {to} (op laag {from}).' : '{source} activeert laag {to} zolang ingedrukt (op laag {from}).';
@@ -301,6 +308,19 @@ function renderDetail(control) {
         names.forEach((n, i) => {
             html += `<div class="detail-row"><span class="lname">${esc(t(n))}</span><span class="val"><input type="checkbox" data-invert="${i}" ${M.inverted(S.cfg, control, i) ? 'checked' : ''} aria-label="${esc(t(n))}"></span><span class="acts"></span></div>`;
         });
+    }
+    // A mouse or head mouse (like the Soullink glasses) on a stick: keep the position.
+    if (M.canHold(S.cfg, control)) {
+        const h = M.holdTuning(S.cfg, control);
+        html += `<div class="detail-row"><span class="lname">${esc(t('Positie vasthouden'))}</span><span class="val muted"><label class="hold-opt"><input type="checkbox" data-hold="1" ${h ? 'checked' : ''}> ${esc(t('Voor een muis of hoofdmuis (zoals een bril): de stick blijft staan waar je hem naartoe beweegt, in plaats van terug te springen.'))}</label></span><span class="acts"></span></div>`;
+        if (h) {
+            html += slider('hold-gain', 'Gevoeligheid', 2, 50, Math.round(h.gain / 100), scalingText(h.gain));
+            html += slider('hold-dz', 'Dode zone', 0, 60, Math.round(h.dz / 1000), Math.round(h.dz / 1270) + '%');
+            const listening = S.listenReset === S.selected;
+            html += `<div class="detail-row${listening ? ' listening' : ''}"><span class="lname">${esc(t('Terug naar het midden'))}</span>` +
+                `<span class="val${h.reset || listening ? '' : ' same'}">${esc(listening ? t('Druk nu op de knop die de stick terugzet…') : h.reset ? sourceName(h.reset) : t('Geen knop: kijk zelf terug naar het midden'))}</span>` +
+                `<span class="acts">${listening ? btn('data-hold-reset="1"', 'Annuleer', 'go') : btn('data-hold-reset="1"', 'Kies knop') + (h.reset ? btn('data-hold-noreset="1"', 'Geen') : '')}</span></div>`;
+        }
     }
     $('detail-rows').innerHTML = html;
 }
@@ -560,7 +580,7 @@ async function connect() {
         S.deviceName = info.name || 'HID Remapper';
         S.bt = !!info.isBluetoothVariant || isBtBoard();
         S.btDevices = null; S.btForget = null;
-        S.selected = null; S.listen = S.pending = S.last = S.listenSwitch = null;
+        S.selected = null; S.listen = S.pending = S.last = S.listenSwitch = S.listenReset = null;
         S.monitorOn = false;
         render();
     } catch (e) {
@@ -694,7 +714,9 @@ function onClick(e) {
         const c = device().controls[S.selected], l = Number(el.dataset.inherit);
         change(t('{control} volgt op laag {n} weer laag 1.', { control: tKey(c.name), n: layerNo(l) }), () => M.inherit(S.cfg, c, l));
     }
-    else if (q('[data-cancel]')) { S.listen = S.pending = S.listenSwitch = null; }
+    else if (q('[data-cancel]')) { S.listen = S.pending = S.listenSwitch = S.listenReset = null; }
+    else if (q('[data-hold-reset]')) { S.listenReset = S.listenReset ? null : S.selected; S.listen = S.pending = S.listenSwitch = null; }
+    else if (q('[data-hold-noreset]')) { M.setHold(S.cfg, device().controls[S.selected], true, { reset: null }); S.dirty = true; S.last = null; S.listenReset = null; }
     else if (q('[data-undo]')) { undo(); S.dirty = true; }
     else if ((el = q('[data-unswitch]'))) {
         const s = M.switches(S.cfg)[Number(el.dataset.unswitch)];
@@ -774,6 +796,13 @@ function onInputEvent(e) {
     if (tg.id === 'speed') { M.setSpeed(S.cfg, device().controls[S.selected], Number(tg.value)); $('speed-val').textContent = scalingText(Number(tg.value)); touched(); return; }
     if (tg.id === 'adc-gain') { M.setAdcTuning(S.cfg, device().controls[S.selected], { gain: Number(tg.value) }); $('adc-gain-val').textContent = (tg.value / 100).toLocaleString(lang) + '×'; touched(); return; }
     if (tg.id === 'adc-dz') { M.setAdcTuning(S.cfg, device().controls[S.selected], { dz: Number(tg.value) * 1000 }); $('adc-dz-val').textContent = tg.value; touched(); return; }
+    if (tg.dataset.hold !== undefined) {
+        const control = device().controls[S.selected];
+        if (!M.setHold(S.cfg, control, tg.checked)) { toast(t(REASONS['no-slot']), true); tg.checked = false; return; }
+        S.listenReset = null; S.last = null; touched(); renderDetail(control); return;
+    }
+    if (tg.id === 'hold-gain') { const g = Number(tg.value) * 100; M.setHold(S.cfg, device().controls[S.selected], true, { gain: g }); $('hold-gain-val').textContent = scalingText(g); touched(); return; }
+    if (tg.id === 'hold-dz') { const d = Number(tg.value) * 1000; M.setHold(S.cfg, device().controls[S.selected], true, { dz: d }); $('hold-dz-val').textContent = Math.round(d / 1270) + '%'; touched(); return; }
     if (tg.dataset.invert !== undefined) { M.setInverted(S.cfg, device().controls[S.selected], Number(tg.dataset.invert), tg.checked); touched(); return; }
     if (tg.id === 'deadzone') { M.setDeadzone(S.cfg, device().controls[S.selected], Number(tg.value) * 1280); $('deadzone-val').textContent = tg.value + '%'; touched(); return; }
     if (tg.dataset.color !== undefined) { S.ext.led.colors[Number(tg.dataset.color)] = tg.value; }

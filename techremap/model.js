@@ -58,8 +58,29 @@ function adcOf(cfg, usage) {
     const m = page(usage) === EXPR_PAGE && cfg.expressions && i >= 0 ? ADC_EXPR.exec((cfg.expressions[i] || '').trim().replace(/\s+/g, ' ')) : null;
     return m ? { axis: m[1], neutral: Number(m[2]), dz: Number(m[3]), gain: Number(m[4]) } : null;
 }
-// The physical input behind a source: an ADC conditioning expression counts as its raw ADC.
-const rawOf = (cfg, usage) => { const a = adcOf(cfg, usage); return a ? a.axis : usage; };
+// ── mouse -> joystick that holds its position ───────────────────────────────
+// A mouse (or a head mouse like the Soullink glasses) reports a movement and
+// then 0 again, so mapped straight onto a stick it springs back at once. This
+// expression adds the movements up into a stick position that stays where it
+// is, between -127 and 127, kept in a register. Optional: a button that puts
+// it back in the middle, and a dead zone so "about in the middle" is still.
+// The register is fixed per target axis (25-30), away from hand-made ones.
+const HOLD_EXPR = /^(0x[0-9a-f]{8}) input_state (\d+) mul (\d+) recall add -127000 127000 clamp(?: (0x[0-9a-f]{8}) input_state_binary not mul)? dup (\d+) store dup abs (\d+) gt mul 128000 add$/;
+const HOLD_REG = { 0x30: 25, 0x31: 26, 0x32: 27, 0x35: 28, 0x33: 29, 0x34: 30 };
+export const HOLD_DEFAULTS = { gain: 1000, dz: 30000, reset: null };
+function holdExprText(axis, target, { gain, dz, reset }) {
+    const reg = (HOLD_REG[low(target)] || 31) * 1000;
+    return `${axis} input_state ${gain} mul ${reg} recall add -127000 127000 clamp${reset ? ` ${reset} input_state_binary not mul` : ''} dup ${reg} store dup abs ${dz} gt mul 128000 add`;
+}
+function holdOf(cfg, usage) {
+    const i = low(usage) - 1;
+    const m = page(usage) === EXPR_PAGE && cfg.expressions && i >= 0 ? HOLD_EXPR.exec((cfg.expressions[i] || '').trim().replace(/\s+/g, ' ')) : null;
+    return m && m[3] === m[5] ? { axis: m[1], gain: Number(m[2]), reset: m[4] || null, dz: Number(m[6]) } : null;
+}
+
+// The physical input behind a source: an ADC conditioning expression counts as its raw
+// ADC, a hold-the-position expression as the mouse axis it adds up.
+const rawOf = (cfg, usage) => { const a = adcOf(cfg, usage) || holdOf(cfg, usage); return a ? a.axis : usage; };
 const exprUsage = i => hex((EXPR_PAGE << 16) | (i + 1));
 function exprOf(cfg, usage) {
     const i = low(usage) - 1;
@@ -77,7 +98,7 @@ function exprSlot(cfg, text, create) {
 // Drop joystick expressions nothing points at any more.
 function sweepExpressions(cfg) {
     (cfg.expressions || []).forEach((e, i) => {
-        if ((parseStickExpr(e) || adcOf(cfg, exprUsage(i))) && !cfg.mappings.some(m => m.source_usage === exprUsage(i))) cfg.expressions[i] = '';
+        if ((parseStickExpr(e) || adcOf(cfg, exprUsage(i)) || holdOf(cfg, exprUsage(i))) && !cfg.mappings.some(m => m.source_usage === exprUsage(i))) cfg.expressions[i] = '';
     });
 }
 
@@ -396,6 +417,46 @@ export function setSpeed(cfg, control, value) {
 export function setDeadzone(cfg, control, value) {
     control.dz = value;
     retune(cfg, control, { dz: value });
+}
+
+// ── mouse as joystick (hold the position) ───────────────────────────────────
+// Can the stick control use it? Only when a moving input that is not one of the
+// board's own analog inputs drives it (those have their own conditioning).
+export function canHold(cfg, control) {
+    if (control.kind !== 'stick') return false;
+    const ms = entries(control).flatMap((_, i) => own(cfg, control, i));
+    return ms.length > 0 && ms.every(m => !adcOf(cfg, m.source_usage) && page(rawOf(cfg, m.source_usage)) !== 0xfff8);
+}
+// { gain, dz, reset } when the control holds its position, else null.
+export function holdTuning(cfg, control) {
+    if (control.kind !== 'stick') return null;
+    for (let i = 0; i < entries(control).length; i++) {
+        const h = own(cfg, control, i).map(m => holdOf(cfg, m.source_usage)).find(Boolean);
+        if (h) return { gain: h.gain, dz: h.dz, reset: h.reset };
+    }
+    return null;
+}
+// Turn holding on or off (with `tuning`, also change its numbers). Returns false
+// when there are not enough free expression slots.
+export function setHold(cfg, control, on, tuning = {}) {
+    const current = holdTuning(cfg, control);
+    const t = { ...HOLD_DEFAULTS, ...(current || {}), ...tuning };
+    const ms = [];
+    entries(control).forEach((e, i) => own(cfg, control, i).forEach(m => ms.push({ m, target: e.u })));
+    if (on) {
+        const texts = ms.map(({ m, target }) => holdExprText(rawOf(cfg, m.source_usage), target, t));
+        // slots in use by this control get freed when it is rewritten
+        const freed = new Set(ms.map(({ m }) => m.source_usage).filter(u => page(u) === EXPR_PAGE)).size;
+        const missing = new Set(texts.filter(x => !exprSlot(cfg, x, false))).size;
+        if (missing > cfg.expressions.filter(e => !(e || '').trim()).length + freed) return false;
+        ms.forEach(({ m }) => { m.source_usage = rawOf(cfg, m.source_usage); });
+        sweepExpressions(cfg);
+        ms.forEach(({ m }, i) => { m.source_usage = exprSlot(cfg, texts[i], true) || m.source_usage; });
+    } else {
+        ms.forEach(({ m }) => { m.source_usage = rawOf(cfg, m.source_usage); });
+    }
+    sweepExpressions(cfg);
+    return true;
 }
 
 // ── layer switching ──────────────────────────────────────────────────────────

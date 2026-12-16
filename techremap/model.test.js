@@ -287,3 +287,25 @@ test('centre of an analog stick can be set from its resting value', () => {
     assert.match(c.expressions.join('|'), /2301000 sub/);
     M.setStickPairs([]);
 });
+
+test('a mouse can drive a stick that holds its position', () => {
+    const c = cfg();
+    const LS = { kind: 'stick', axes: ['0x00010030', '0x00010031'] };
+    M.assign(c, LS, 0, '0x00010030');
+    assert.equal(M.canHold(c, LS), true);
+    assert.equal(M.holdTuning(c, LS), null);
+    assert.equal(M.setHold(c, LS, true), true);
+    assert.deepEqual(M.holdTuning(c, LS), { gain: 1000, dz: 30000, reset: null });
+    assert.equal(c.expressions[0], '0x00010030 input_state 1000 mul 25000 recall add -127000 127000 clamp dup 25000 store dup abs 30000 gt mul 128000 add');
+    assert.match(c.expressions[1], /^0x00010031 input_state .* 26000 store/);
+    // the stick still shows the mouse as its input, and keeps it per layer
+    assert.deepEqual(M.chips(c, LS).map(x => x.source), ['0x00010030']);
+    M.setHold(c, LS, true, { reset: '0x00090002', gain: 2000, dz: 10000 });
+    assert.deepEqual(M.holdTuning(c, LS), { gain: 2000, dz: 10000, reset: '0x00090002' });
+    assert.match(c.expressions.join('|'), /clamp 0x00090002 input_state_binary not mul dup 25000 store/);
+    assert.equal(c.expressions.filter(e => e).length, 2);
+    M.setHold(c, LS, false);
+    assert.equal(M.holdTuning(c, LS), null);
+    assert.equal(c.expressions.filter(e => e).length, 0);
+    assert.deepEqual(c.mappings.map(m => m.source_usage).sort(), ['0x00010030', '0x00010031']);
+});
