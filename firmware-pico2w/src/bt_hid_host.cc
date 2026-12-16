@@ -117,8 +117,24 @@ static uint64_t pairing_until = 0;
 static bool reconnect_scan = false;
 static uint64_t reconnect_scan_until = 0;
 static uint64_t reconnect_next_at = 0;
+// Reconnecting paired BLE devices.
+// 1: while a paired BLE device is missing, a light passive scan keeps running
+//    (20 ms every 200 ms, so 10 % of the radio), also while other BLE devices
+//    are connected. Short reconnect ads (a directed ad lasts 1.3 s) are not
+//    missed. Like the nRF52840 version, which reconnects the glasses reliably.
+// 0: the earlier short bursts: 6 s of full active scanning, then 15 s off.
+//    Full scanning made classic controllers (PlayStation Access) unstable.
+#ifndef BLE_BACKGROUND_SCAN
+#define BLE_BACKGROUND_SCAN 1
+#endif
+#define BG_SCAN_INTERVAL 320  // 200 ms
+#define BG_SCAN_WINDOW 32     // 20 ms
 #define RECONNECT_SCAN_US (6ULL * 1000000ULL)
+#if BLE_BACKGROUND_SCAN
+#define RECONNECT_PAUSE_US (1ULL * 1000000ULL)   // only a breather after a connect attempt
+#else
 #define RECONNECT_PAUSE_US (15ULL * 1000000ULL)
+#endif
 
 struct inquiry_id_t {
     bool used;
@@ -549,11 +565,15 @@ static void le_scan_stop() {
 // Active scan, 30 ms window / 30 ms interval. Callers must stop it: pairing
 // has its own timeout, reconnect uses a short burst. A scan that stays on
 // steals the CYW43439 from classic HID.
-static void le_scan_start(void) {
+static void le_scan_start_with(uint8_t active, uint16_t interval, uint16_t window) {
     le_scan_stop();
-    gap_set_scan_parameters(1 /* active */, 48, 48);
+    gap_set_scan_parameters(active, interval, window);
     gap_start_scan();
     le_scan_active = true;
+}
+
+static void le_scan_start(void) {
+    le_scan_start_with(1 /* active */, 48, 48);
 }
 
 static void pairing_stop() {
@@ -657,6 +677,19 @@ static bool addr_is_rpa(bd_addr_type_t addr_type, const bd_addr_t addr) {
 }
 
 static bd_addr_t rpa_lookup_addr;
+// Private addresses that turned out not to be ours (phones nearby keep sending
+// them): not looked up again, so the light background scan stays light.
+#define RPA_NOT_OURS_N 8
+static bd_addr_t rpa_not_ours[RPA_NOT_OURS_N];
+static uint8_t rpa_not_ours_next = 0;
+static bool rpa_known_not_ours(const bd_addr_t a) {
+    for (auto const& x : rpa_not_ours) {
+        if (memcmp(x, a, 6) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 static bool rpa_lookup_busy = false;
 
 static bool ble_bond_missing(void) {
@@ -678,6 +711,30 @@ static void ble_reconnect_poll(uint64_t now) {
     if (!bt_working || pairing_active) {
         return;
     }
+#if BLE_BACKGROUND_SCAN
+    static uint64_t next_check = 0;
+    if (now < next_check) {
+        return;
+    }
+    next_check = now + 250000;  // looking through the bonds 4x a second is plenty
+    if (reconnect_scan) {
+        if (!ble_bond_missing()) {
+            printf("BT: BLE background scan off (all paired devices connected)\n");
+            le_scan_stop();
+            reconnect_scan = false;
+            rpa_lookup_busy = false;
+        }
+        return;
+    }
+    if (ble_connect_pending || (now < reconnect_next_at) || !ble_bond_missing()) {
+        return;
+    }
+    printf("BT: BLE background scan on\n");
+    // Set the flag first: gap_start_scan can deliver an ad before it returns.
+    reconnect_scan = true;
+    le_scan_start_with(0 /* passive */, BG_SCAN_INTERVAL, BG_SCAN_WINDOW);
+    return;
+#endif
     // A BLE link is up: leave the radio to HID. The scan starts again after
     // that link drops, if a bonded device is still missing.
     if (ble_link_up()) {
@@ -843,11 +900,13 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 if (!hid && !bonded) {
                     break;
                 }
-            } else if ((bonded || hid) && connectable) {
+            } else if ((bonded || (hid && !BLE_BACKGROUND_SCAN)) && connectable) {
+                // With the scan on most of the time, only paired devices are
+                // connected to: not any HID device that happens to be nearby.
                 printf("BT: BLE reconnect ad %s type=%u ev=%u hid=%u bond=%u\n",
                        bd_addr_to_str(event_addr), at, ev, hid ? 1 : 0, bonded ? 1 : 0);
             } else if (reconnect_scan && !rpa_lookup_busy && !ble_connect_pending &&
-                       addr_is_rpa(at, event_addr)) {
+                       addr_is_rpa(at, event_addr) && !rpa_known_not_ours(event_addr)) {
                 // Directed reconnect ads often have no HID UUID and a fresh
                 // private address. Ask the bond DB if this RPA is ours.
                 if (sm_address_resolution_lookup(BD_ADDR_TYPE_LE_RANDOM, event_addr) == 0) {
@@ -1277,6 +1336,10 @@ static void sm_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* pa
             break;
         }
         case SM_EVENT_IDENTITY_RESOLVING_FAILED:
+            if (rpa_lookup_busy) {
+                memcpy(rpa_not_ours[rpa_not_ours_next], rpa_lookup_addr, 6);
+                rpa_not_ours_next = (uint8_t) ((rpa_not_ours_next + 1) % RPA_NOT_OURS_N);
+            }
             rpa_lookup_busy = false;
             break;
         case SM_EVENT_JUST_WORKS_REQUEST:
