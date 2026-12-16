@@ -1511,10 +1511,20 @@ bool send_monitor_report(send_report_t do_send_report) {
 }
 
 void monitor_usage(uint32_t usage, int32_t value, uint8_t hub_port) {
-    if (monitor_usages_queued == sizeof(monitor_report[0].items) / sizeof(monitor_report[0].items[0])) {
-        return;
+    monitor_report_item_t* items = monitor_report[monitor_report_idx].items;
+    uint8_t cap = (uint8_t) (sizeof(monitor_report[0].items) / sizeof(monitor_report[0].items[0]));
+    for (uint8_t i = 0; i < monitor_usages_queued; i++) {
+        if ((items[i].usage == usage) && (items[i].hub_port == hub_port)) {
+            items[i].value = value;
+            return;
+        }
     }
-    monitor_report[monitor_report_idx].items[monitor_usages_queued++] = {
+    if (monitor_usages_queued == cap) {
+        // A chatty axis must not crowd out the other controller's buttons.
+        memmove(&items[0], &items[1], (cap - 1) * sizeof(items[0]));
+        monitor_usages_queued = (uint8_t) (cap - 1);
+    }
+    items[monitor_usages_queued++] = {
         .usage = usage,
         .value = value,
         .hub_port = hub_port,

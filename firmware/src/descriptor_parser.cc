@@ -34,9 +34,9 @@ void mark_usage(
     uint32_t index = 0,
     uint32_t count = 0,
     uint32_t usage_maximum = 0) {
-    if (bitpos >= (8 * ((report_id == 0) ? 64 : 63))) {
-        // We don't currently handle reports longer than 64 bytes so let's save some memory.
-        // It's probably a broken descriptor anyway.
+    if (bitpos >= (8 * ((report_id == 0) ? 128 : 127))) {
+        // BLE HOGP reports (Sony) run past the USB 64-byte interrupt limit.
+        // Fields beyond 128 bytes are ignored.
         return;
     }
 

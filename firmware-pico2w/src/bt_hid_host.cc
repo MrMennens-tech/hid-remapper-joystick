@@ -32,23 +32,25 @@
 #define REPORT_QUEUE_SIZE 32
 #define DESC_QUEUE_SIZE 4
 #define EVENT_QUEUE_SIZE 8
-#define HID_REPORT_BYTES 64
+#define HID_REPORT_BYTES 128
 
 #define INQUIRY_DURATION_UNITS 47  // ~60 s (units of 1.28 s)
 #define COD_MAJOR_PERIPHERAL 0x05
 #define PAIRING_TIMEOUT_US (60ULL * 1000000ULL)
 
-// HID-friendly LE link: match nRF TechRemap host (7.5 ms). BTstack defaults are
-// 10–30 ms with slave latency 4, which feels laggy on gamepads like PS Access.
+// HID-friendly LE link. BTstack defaults are 10–30 ms with slave latency 4.
+// 7.5 ms with a 10 ms connection-event hint is longer than the interval, so the
+// CYW43439 drops packets and a lone BLE controller stutters. 10–15 ms fits one
+// full HID report (Sony sends up to 78 bytes) once data length is extended.
 // Units: scan 0.625 ms, interval 1.25 ms, supervision 10 ms, CE length 0.625 ms.
 #define BLE_CONN_SCAN_INTERVAL 96   // 60 ms
 #define BLE_CONN_SCAN_WINDOW 48     // 30 ms
-#define BLE_CONN_INTERVAL_MIN 6     // 7.5 ms
-#define BLE_CONN_INTERVAL_MAX 12    // 15 ms — a hard 7.5 ms fights some peripherals and floods CYW43439
+#define BLE_CONN_INTERVAL_MIN 8     // 10 ms
+#define BLE_CONN_INTERVAL_MAX 12    // 15 ms
 #define BLE_CONN_LATENCY 0
 #define BLE_CONN_SUPERVISION 400    // 4 s
 #define BLE_CONN_CE_MIN 0
-#define BLE_CONN_CE_MAX 16          // 10 ms
+#define BLE_CONN_CE_MAX 8           // 5 ms, must stay shorter than the interval
 
 static uint8_t hid_descriptor_storage[HID_DESCRIPTOR_STORAGE_SIZE];
 static uint8_t ble_hid_descriptor_storage[BLE_HID_DESCRIPTOR_STORAGE_SIZE];
@@ -140,8 +142,8 @@ static volatile uint8_t event_q_tail = 0;
 
 static bool report_q_push(const report_item_t* item) {
     critical_section_enter_blocking(&queue_crit);
-    // Keep only the latest report per slot. BLE gamepads flood notifications and
-    // would otherwise starve classic HID + WebHID on the CYW43439.
+    // Keep the latest report per slot and report id. A stick report must not
+    // erase a button report, and a flood must not fill the queue.
     for (uint8_t i = report_q_tail; i != report_q_head; i = (uint8_t) ((i + 1) % REPORT_QUEUE_SIZE)) {
         if ((report_q[i].slot == item->slot) && (report_q[i].report_id == item->report_id)) {
             report_q[i] = *item;
@@ -628,7 +630,9 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t* packe
                 printf("BT: LE connected slot=%d %s interval=%u (%u.%02ums) latency=%u — pairing/encrypt\n", slot,
                        bd_addr_to_str(event_addr), interval, (unsigned) ((interval * 125u) / 100u),
                        (unsigned) ((interval * 125u) % 100u), latency);
-                ble_apply_low_latency(handle);
+                // One full HID report per radio packet. Default 27-byte PDUs split a
+                // 64–78 byte report into several packets and the link drops pieces.
+                hci_send_cmd(&hci_le_set_data_length, handle, (uint16_t) 251, (uint16_t) 2120);
                 sm_request_pairing(handle);
             }
             break;
@@ -833,8 +837,13 @@ static void handle_hids_client_event(uint8_t packet_type, uint16_t channel, uint
                 report++;
                 report_len--;
             }
-            if ((report_len == 0) || (report_len > HID_REPORT_BYTES)) {
+            if (report_len == 0) {
                 break;
+            }
+            // Keep the head of an oversized report (sticks and buttons live there).
+            // Dropping it made Sony's 78-byte BT report look like a dead controller.
+            if (report_len > HID_REPORT_BYTES) {
+                report_len = HID_REPORT_BYTES;
             }
             report_item_t item = {};
             item.slot = (uint8_t) slot;
@@ -962,7 +971,7 @@ void bt_hid_host_init(void) {
         le_connection_parameter_range_t range;
         gap_get_connection_parameter_range(&range);
         range.le_conn_interval_min = BLE_CONN_INTERVAL_MIN;
-        range.le_conn_interval_max = 12;  // allow up to 15 ms if controller insists
+        range.le_conn_interval_max = BLE_CONN_INTERVAL_MAX;
         range.le_conn_latency_min = 0;
         range.le_conn_latency_max = 4;
         range.le_supervision_timeout_min = 100;
